@@ -1,0 +1,14 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "ice-sync",
+  "main": "src/index.js",
+  "compatibility_date": "2026-07-01",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "ice",
+      "database_id": "4d2d2bfa-8623-435b-ab1f-109e5f5c48b9",
+      "migrations_dir": "migrations"
+    }
+  ]
+}

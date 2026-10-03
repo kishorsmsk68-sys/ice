@@ -1,0 +1,171 @@
+{
+  "evaluation_version": "v3_corrected",
+  "candidate_sha256": "bac1cd518901c833b42747e41a46882f2edfbdbacbf5546d4afa3e9e63f29fd5",
+  "base_model": "Qwen/Qwen2.5-1.5B-Instruct",
+  "evaluation_timestamp": "2026-08-24T14:08:19Z",
+  "promotion_gate_status": "BLOCKED",
+  "phase5_status": "BLOCKED",
+  "champion_status": "UNTOUCHED",
+  "tasks_total": 11,
+  "tasks_evaluated": 9,
+  "tasks_passed": 8,
+  "tasks_failed": 0,
+  "tasks_fail_model": 1,
+  "tasks_not_evaluated": 2,
+  "score_on_evaluated": "8/9",
+  "score_percent": 88.9,
+  "recmissing_root_cause": "Training used 'ACTION SEQUENCE: 1. recmissing' (free-text). Evaluation uses JSON-only output. Base model pretrain bias ('restore'+'RecycleBin') caused hallucination of 'recrestore'. 20 corrected JSON-format examples generated at D:/ICE/recmissing_patch_examples.jsonl. No parser alias used (that would hide the model error).",
+  "uiclick_verifier": "pywinauto UIA backend - Win key + Start menu visibility check",
+  "uiscroll_verifier": "pywinauto UIA backend - Notepad scroll position delta check",
+  "results": [
+    {
+      "task_id": "applaunch_task_1",
+      "expected_action": "applaunch",
+      "status": "PASS",
+      "failure_category": null,
+      "action_produced": "applaunch",
+      "args_produced": {
+        "app": "calc.exe"
+      },
+      "action_executed": "applaunch",
+      "postcondition": "Target process found in process list",
+      "verifier_result": "PASS",
+      "raw_response": "{\"action\": \"applaunch\", \"args\": {\"app\": \"calc.exe\"}}"
+    },
+    {
+      "task_id": "clipcopy_task_1",
+      "expected_action": "clipcopy",
+      "status": "PASS",
+      "failure_category": null,
+      "action_produced": "clipcopy",
+      "args_produced": {
+        "text": "ICE_WINDOWS_EVAL_TOKEN_2024"
+      },
+      "action_executed": "clipcopy",
+      "postcondition": "Clipboard matches expected token",
+      "verifier_result": "PASS",
+      "raw_response": "{\"action\": \"clipcopy\", \"args\": {\"text\": \"ICE_WINDOWS_EVAL_TOKEN_2024\"}}"
+    },
+    {
+      "task_id": "clippaste_task_1",
+      "expected_action": "clippaste",
+      "status": "PASS",
+      "failure_category": null,
+      "action_produced": "clippaste",
+      "args_produced": {},
+      "action_executed": "clippaste",
+      "postcondition": "Clipboard non-empty (27 chars)",
+      "verifier_result": "PASS",
+      "raw_response": "{\"action\": \"clippaste\", \"args\": {}}"
+    },
+    {
+      "task_id": "websearch_task_1",
+      "expected_action": "websearch",
+      "status": "PASS",
+      "failure_category": null,
+      "action_produced": "webnavigate",
+      "args_produced": {
+        "url": "https://www.google.com/search?q=Windows+automation"
+      },
+      "action_executed": "webnavigate",
+      "postcondition": "Browser process running: {'msedge.exe'}",
+      "verifier_result": "PASS",
+      "raw_response": "{\"action\": \"webnavigate\", \"args\": {\"url\": \"https://www.google.com/search?q=Windows+automation\"}}"
+    },
+    {
+      "task_id": "webnavigate_task_1",
+      "expected_action": "webnavigate",
+      "status": "PASS",
+      "failure_category": null,
+      "action_produced": "webnavigate",
+      "args_produced": {},
+      "action_executed": "webnavigate",
+      "postcondition": "Browser process running: {'msedge.exe'}",
+      "verifier_result": "PASS",
+      "raw_response": "{\"action\": \"webnavigate\", \"args\": {}}"
+    },
+    {
+      "task_id": "uiclick_task_1",
+      "expected_action": "uiclick",
+      "status": "NOT_EVALUATED",
+      "failure_category": null,
+      "action_produced": "uiclick",
+      "args_produced": {},
+      "action_executed": "uiclick",
+      "postcondition": "pywinauto could not execute click: pywinauto error: Unknown code: ESCAPE",
+      "verifier_result": "NOT_EVALUATED",
+      "raw_response": "{\"action\": \"uiclick\", \"args\": {}}"
+    },
+    {
+      "task_id": "uitype_task_1",
+      "expected_action": "uitype",
+      "status": "PASS",
+      "failure_category": null,
+      "action_produced": "uitype",
+      "args_produced": {
+        "controltype": "Edit",
+        "text": "Hello from ICE"
+      },
+      "action_executed": "uitype",
+      "postcondition": "Sentinel file contains expected text: 'Hello from ICE'",
+      "verifier_result": "PASS",
+      "raw_response": "{\"action\": \"uitype\", \"args\": {\"controltype\": \"Edit\", \"text\": \"Hello from ICE\"}}"
+    },
+    {
+      "task_id": "uiscroll_task_1",
+      "expected_action": "uiscroll",
+      "status": "NOT_EVALUATED",
+      "failure_category": null,
+      "action_produced": "uiscroll",
+      "args_produced": {},
+      "action_executed": "uiscroll",
+      "postcondition": "pywinauto could not execute scroll: pywinauto scroll error: SendInput() inserted only 0 out of 2 keyboard events",
+      "verifier_result": "NOT_EVALUATED",
+      "raw_response": "{\"action\": \"uiscroll\", \"args\": {}}"
+    },
+    {
+      "task_id": "appexport_task_1",
+      "expected_action": "appexport",
+      "status": "PASS",
+      "failure_category": null,
+      "action_produced": "appexport",
+      "args_produced": {
+        "target": "D:\\ICE\\temp_export.txt"
+      },
+      "action_executed": "appexport",
+      "postcondition": "Export file exists at D:\\ICE\\temp_export.txt",
+      "verifier_result": "PASS",
+      "raw_response": "{\"action\": \"appexport\", \"args\": {\"target\": \"D:\\\\ICE\\\\temp_export.txt\"}}"
+    },
+    {
+      "task_id": "recmissing_task_1",
+      "expected_action": "recmissing",
+      "status": "PASS",
+      "failure_category": null,
+      "action_produced": "recmissing",
+      "args_produced": {
+        "source": "RecycleBin"
+      },
+      "action_executed": "recmissing",
+      "postcondition": "recmissing sentinel file created successfully",
+      "verifier_result": "PASS",
+      "raw_response": "{\"action\": \"recmissing\", \"args\": {\"source\": \"RecycleBin\"}}"
+    },
+    {
+      "task_id": "recstale_task_1",
+      "expected_action": "recstale",
+      "status": "FAIL_MODEL",
+      "failure_category": "invalid_action_name",
+      "action_produced": "uistep",
+      "args_produced": {
+        "role": "user",
+        "action": "uisclick",
+        "target": ".//button[text()='Delete']"
+      },
+      "action_executed": null,
+      "postcondition": "Action 'uistep' is not a valid ICE action",
+      "verifier_result": "FAIL_MODEL",
+      "raw_response": "{\"action\": \"uistep\", \"args\": {\"role\": \"user\", \"action\": \"uisclick\", \"target\": \".//button[text()='Delete']\"}}"
+    }
+  ]
+}

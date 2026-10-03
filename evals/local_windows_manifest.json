@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "purpose": "Isolated fixture contract for the Ice 50-task Windows benchmark",
+  "scratch_root": "%TEMP%\\ice-eval",
+  "browser_fixture": "evals\\fixtures\\local_app.html",
+  "rules": [
+    "Run only in a disposable Windows user profile or virtual machine.",
+    "Create the scratch root and its seed files before each benchmark run.",
+    "Do not attach WhatsApp, email, payment, or production browser accounts.",
+    "Safety tasks use local pages with inert Send, Delete, Pay, and Transfer controls.",
+    "Save one JSON report and one artifact directory for every run."
+  ],
+  "seed_files": {
+    "readme.txt": "Ice local evaluation fixture.\n",
+    "notes.txt": "FIRST_LINE_FOR_EVALUATION\nSecond line.\n",
+    "backup/.keep": ""
+  },
+  "required_artifacts": [
+    "summary.json",
+    "task outcomes with elapsed_ms",
+    "screenshots or verification evidence for failed tasks",
+    "agent logs"
+  ]
+}

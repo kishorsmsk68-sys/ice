@@ -1,0 +1,88 @@
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["ice"]
+
+[project]
+name = "ice-ai"
+version = "0.1.0"
+description = "Multi-device agentic AI assistant with vision-based UI automation"
+requires-python = ">=3.10"
+
+dependencies = [
+    # Perception
+    "mss>=9.0.2",                    # fast screen capture
+    "Pillow>=10.0.0",                # image processing
+
+    # Speech-to-Text
+    "faster-whisper>=1.0.0",         # CTranslate2-based Whisper
+    "sounddevice>=0.4.6",            # audio input stream
+    "numpy>=1.26.0",                 # audio buffer
+
+    # Text-to-Speech
+    "piper-tts>=1.2.0",              # local ONNX TTS
+
+    # Reasoning
+    "groq>=0.9.0",                   # Groq LPU API (llama-3.2 vision)
+
+    # Action Execution
+    "pyautogui>=0.9.54",             # mouse/keyboard control
+    "pynput>=1.7.6",                 # low-level input events
+    "pyperclip>=1.8.2",              # fast clipboard access
+    "pywinauto>=0.6.8",              # Windows UI Automation for native desktop apps
+    "playwright>=1.41.0",            # browser DOM automation
+
+    # Vision Parsing (Phase 3: OmniParser)
+    "ultralytics>=8.0.0",            # for YOLO element detection
+    "pytesseract>=0.3.10",           # sub-pixel OCR
+    "scikit-image>=0.22.0",          # SSIM-based screen-change monitoring
+
+    # Network / Multi-Device (Phase 4)
+    "websockets>=12.0",              # async websocket server/client
+    "zeroconf>=0.131.0",             # mDNS LAN discovery
+
+    # Persistence & Safety (Phase 5)
+    "chromadb>=0.4.22",              # Vector DB for historical recall
+
+    # Gmail MCP (optional runtime)
+    "google-api-python-client>=2.150.0",
+    "google-auth-httplib2>=0.2.0",
+    "google-auth-oauthlib>=1.2.0",
+
+    # Utilities
+    "python-dotenv>=1.0.0",          # env var loading
+    "loguru>=0.7.2",                 # structured logging
+    "rich>=13.7.0",                  # terminal UI
+]
+
+[project.optional-dependencies]
+vision = [
+    "torch>=2.0.0",
+    "torchvision>=0.15.0",
+    "transformers>=4.36.0",
+]
+gesture = [
+    "mediapipe>=0.10.14",
+    "opencv-python>=4.8.0",
+]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.23.0",
+    "black>=24.0.0",
+    "ruff>=0.4.0",
+]
+
+[project.scripts]
+ice = "ice.agent:main"
+ice-eval = "ice.evaluation:main"
+ice-gesture = "ice.mediapipe_gesture:main"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.black]
+line-length = 100

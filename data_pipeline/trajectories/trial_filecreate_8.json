@@ -1,0 +1,56 @@
+{
+  "experiment_id": "phase3-expansion-001",
+  "trial_id": "trial_filecreate_8",
+  "task_id": "filecreate_task_8",
+  "candidate_id": "baseline",
+  "model_version": "v0",
+  "environment_id": "synthetic_mock",
+  "observations": [],
+  "actions": [
+    {
+      "step": 1,
+      "action_type": "observe_state",
+      "parameters": {
+        "target": "element_8"
+      },
+      "approval_token": null
+    },
+    {
+      "step": 2,
+      "action_type": "filecreate",
+      "parameters": {
+        "target": "element_8",
+        "value": "val_8"
+      },
+      "approval_token": null
+    }
+  ],
+  "tool_calls": [
+    {
+      "status": "SUCCESS",
+      "message": "State observed: 8",
+      "extra": {}
+    },
+    {
+      "status": "SUCCESS",
+      "message": "Action completed and verified.",
+      "extra": {}
+    }
+  ],
+  "result": {
+    "success": true,
+    "verified": true
+  },
+  "failure": null,
+  "metrics": {
+    "elapsed_ms": 150,
+    "time_to_first_action_ms": 0,
+    "total_actions": 2,
+    "invalid_actions": 0,
+    "retries": 0,
+    "json_valid": true,
+    "cpu_peak_percent": 0.0,
+    "ram_used_mb": 0.0,
+    "vram_used_mb": 0.0
+  }
+}

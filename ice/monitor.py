@@ -1,0 +1,115 @@
+"""
+ice/monitor.py
+──────────────
+Advanced Background Screen Monitor for Ice AI (Phase 12).
+
+Uses Structural Similarity Index (SSIM) instead of MSE for perceptually-aware
+change detection. This handles slight brightness shifts and sub-pixel text
+rendering differences much better than MSE, preventing false positives.
+
+Runs in a daemon thread and fires ANOMALY_DETECTED events only when an
+unexpected screen change happens WHILE the agent is mid-execution.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from typing import Optional
+
+import numpy as np
+from loguru import logger
+from PIL import Image
+
+import ice.capture as capture
+from ice.event_bus import bus, EventType
+
+
+class ScreenMonitor:
+    def __init__(self, fps: float = 1.0):
+        self.fps = fps
+        self._thread: Optional[threading.Thread] = None
+        self._stop_event = threading.Event()
+
+        self._is_agent_acting = False
+        self._pre_action_frame: Optional[Image.Image] = None
+
+        self._ssim_fn = None
+
+    def _get_ssim(self):
+        if self._ssim_fn is None:
+            try:
+                from skimage.metrics import structural_similarity
+                self._ssim_fn = structural_similarity
+            except ImportError:
+                logger.warning("[Monitor] scikit-image not installed. Falling back to MSE.")
+                self._ssim_fn = "mse"
+        return self._ssim_fn
+
+    def arm(self, baseline_frame: Image.Image) -> None:
+        """Call JUST before executing an action."""
+        self._pre_action_frame = baseline_frame
+        self._is_agent_acting = True
+
+    def disarm(self) -> None:
+        """Call after an action completes."""
+        self._is_agent_acting = False
+        self._pre_action_frame = None
+
+    def start(self):
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop_event.clear()
+        self._thread = threading.Thread(target=self._run, daemon=True, name="ScreenMonitor")
+        self._thread.start()
+        logger.info("[Monitor] Background screen monitoring started (SSIM-aware).")
+
+    def stop(self):
+        self._stop_event.set()
+        if self._thread:
+            self._thread.join(timeout=2.0)
+        logger.info("[Monitor] Background screen monitoring stopped.")
+
+    def _run(self):
+        last_idle_frame: Optional[Image.Image] = None
+        sleep_time = 1.0 / self.fps
+
+        while not self._stop_event.is_set():
+            time.sleep(sleep_time)
+
+            try:
+                curr_frame = capture.grab(label="monitor_tick")
+
+                if not self._is_agent_acting:
+                    last_idle_frame = curr_frame
+                    continue
+
+                baseline = self._pre_action_frame or last_idle_frame
+                if baseline is None:
+                    continue
+
+                arr_before = np.array(baseline.convert("L"))
+                arr_after  = np.array(curr_frame.convert("L"))
+                
+                ssim_fn = self._get_ssim()
+                if ssim_fn == "mse":
+                    mse = float(np.mean((arr_after.astype(np.float32) - arr_before.astype(np.float32)) ** 2))
+                    score = 1.0 - (mse / (255.0 * 255.0))  # Normalize to 0-1 (1 is identical)
+                else:
+                    # win_size 7 is faster, usually default is 7 or 11
+                    score, _ = ssim_fn(arr_before, arr_after, full=True)
+
+                # Score 1.0 = identical, 0.0 = completely different
+                # A sudden drop below 0.6 usually means a major popup or navigation event occurred.
+                # Threshold of 0.60 allows for localized clicks/typing without triggering.
+                if score < 0.60:
+                    logger.warning(f"[Monitor] Unexpected massive screen change during execution (SSIM={score:.2f})")
+                    bus.publish(EventType.ANOMALY_DETECTED, {"ssim": score})
+                    # Navigation and app launch legitimately replace most of
+                    # the frame. Rebase once so the same transition is not
+                    # reported every few seconds while the action settles.
+                    self._pre_action_frame = curr_frame
+                    time.sleep(3.0)
+
+            except Exception as e:
+                logger.error(f"[Monitor] Loop error: {e}")

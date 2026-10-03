@@ -1,0 +1,1 @@
+"""MCP service capability profiles."""

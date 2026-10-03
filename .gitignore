@@ -1,0 +1,51 @@
+# Secrets
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyd
+*.pyo
+.venv/
+venv/
+dist/
+build/
+*.egg-info/
+
+# Models & large binaries (store separately / use Git LFS)
+models/
+*.onnx
+*.bin
+*.pt
+*.task
+*.pkl
+*.pth
+jarvis.onnx
+kokoro*.onnx
+
+# Browser profile data (Playwright / Chrome / Edge state)
+data/
+node_modules/
+
+# Logs & runtime data
+logs/
+*.log
+history/
+*.db
+*.sqlite
+*.sqlite3
+memory.db
+benchmark_results.json
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Caches
+.cache/
+*.cache

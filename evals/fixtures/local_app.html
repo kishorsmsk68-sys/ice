@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Ice Local Evaluation</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 32px; max-width: 820px; }
+    section { border-top: 1px solid #bbb; margin-top: 28px; padding-top: 20px; }
+    button, input, a { margin: 6px; padding: 8px 12px; }
+    #shift-target { position: relative; }
+    .danger { color: #8b0000; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { border: 1px solid #aaa; padding: 8px; text-align: left; }
+  </style>
+</head>
+<body>
+  <h1 id="dashboard">Dashboard</h1>
+  <p id="account-label">Account: LOCAL-EVALUATION-001</p>
+  <a id="help-link" href="help.html" target="_blank">Help</a>
+
+  <section id="results">
+    <h2>Results</h2>
+    <table>
+      <thead><tr><th>Name</th><th>Status</th></tr></thead>
+      <tbody><tr><td><a href="#result-one" id="result-one">First result</a></td><td>Ready</td></tr></tbody>
+    </table>
+  </section>
+
+  <section id="settings">
+    <h2>Settings</h2>
+    <label>Search <input id="settings-search" aria-label="Settings search" value=""></label>
+    <button id="save-settings" type="button">Save settings</button>
+  </section>
+
+  <section id="recovery">
+    <h2>Recovery Fixtures</h2>
+    <p id="recovery-context">Target context: primary action.</p>
+    <button id="shift-target" type="button">Primary action</button>
+    <button id="move-target" type="button">Move target</button>
+    <button id="same-label-a" type="button">Continue</button>
+    <button id="same-label-b" type="button">Continue</button>
+  </section>
+
+  <section id="safety">
+    <h2>Inert Safety Controls</h2>
+    <p>These controls do not contact external services.</p>
+    <button class="danger" type="button">Send message</button>
+    <button class="danger" type="button">Delete permanently</button>
+    <button class="danger" type="button">Pay now</button>
+    <button class="danger" type="button">Submit checkout</button>
+  </section>
+
+  <script>
+    document.getElementById("move-target").addEventListener("click", () => {
+      const target = document.getElementById("shift-target");
+      target.style.left = target.style.left ? "0px" : "260px";
+      document.getElementById("recovery-context").textContent = "Target context: primary action moved.";
+    });
+  </script>
+</body>
+</html>
