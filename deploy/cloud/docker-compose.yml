@@ -1,0 +1,40 @@
+services:
+  ice-api:
+    build:
+      context: ../..
+      dockerfile: deploy/cloud/Dockerfile
+    container_name: ice-cloud-api
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+    environment:
+      - ICE_CLOUD_API_TOKEN=${ICE_CLOUD_API_TOKEN:?Set ICE_CLOUD_API_TOKEN}
+      - ICE_CLOUD_EMBEDDED_WORKER=0
+      - PORT=7860
+    ports:
+      - "127.0.0.1:7860:7860"
+    volumes:
+      - ice_cloud_data:/data
+    mem_limit: 512m
+
+  ice-worker:
+    build:
+      context: ../..
+      dockerfile: deploy/cloud/Dockerfile
+    container_name: ice-cloud-worker
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+    command: ["python", "-c", "import time; from ice_cloud.jobs import JobStore; from ice_cloud.registry import BrainRegistry; from ice_cloud.worker import CloudWorker; w=CloudWorker(JobStore('/data/ice_cloud.db'), BrainRegistry());\nwhile True:\n w.process_once() or time.sleep(1.0)"]
+    volumes:
+      - ice_cloud_data:/data
+    mem_limit: 512m
+
+volumes:
+  ice_cloud_data:

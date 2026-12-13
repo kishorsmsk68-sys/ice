@@ -1,0 +1,18 @@
+brain_id: research
+version: 0.1.0
+status: enabled
+description: Source discovery, public documentation retrieval, and citation checks
+knowledge_namespace: brain_research_v1
+experience_namespace: experience_research_v1
+model_profile: reasoning_grounded
+capabilities:
+  - research.source.search
+  - research.doc.retrieve
+data_policy:
+  read: [public_docs]
+  write: [knowledge_index]
+  deny: [whatsapp_data, blender_assets, secrets]
+network_policy: allowlisted_public_docs_only
+approval_rules:
+  external_side_effect: require_confirmation
+  privileged_destructive: deny_by_default

@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: ice-cloud-2
+    runtime: docker
+    plan: free
+    dockerfilePath: ./deploy/cloud/Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: ICE_CLOUD_API_TOKEN
+        generateValue: true
+      - key: ICE_CLOUD_EMBEDDED_WORKER
+        value: "1"
+      - key: ICE_CLOUD_DB_PATH
+        value: /tmp/ice_cloud.db

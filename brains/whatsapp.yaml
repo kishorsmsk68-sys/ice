@@ -1,0 +1,19 @@
+brain_id: whatsapp
+version: 0.1.0
+status: enabled
+description: WhatsApp messaging domain (drafting, contact lookup, approved send)
+knowledge_namespace: brain_whatsapp_v1
+experience_namespace: experience_whatsapp_v1
+model_profile: text_structured
+capabilities:
+  - whatsapp.contact.lookup
+  - whatsapp.message.draft
+  - whatsapp.message.send
+data_policy:
+  read: [whatsapp_data, public_docs]
+  write: [whatsapp_outbox]
+  deny: [blender_assets, secrets]
+network_policy: allowlisted_whatsapp_only
+approval_rules:
+  external_side_effect: require_confirmation
+  privileged_destructive: deny_by_default

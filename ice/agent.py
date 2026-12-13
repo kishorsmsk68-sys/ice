@@ -30,8 +30,17 @@ from rich.panel import Panel
 from rich.text import Text
 
 import ice.capture as capture
+
+# Phase 10: Error Recovery Intelligence + Vision Enhancement
+try:
+    from ice.settle import wait_for_ui_stable, wait_after_action
+    from ice.temporal_vision import get_temporal
+    from ice.scene_graph import build_scene_graph
+    _PHASE10 = True
+except ImportError:
+    _PHASE10 = False
 from ice.config import cfg
-from ice.speak import say
+from ice.speak import say, say_async, say_async_acknowledgment
 from ice.listen import get_listener
 from ice.floating_ui import FloatingUI
 from ice.state_machine import State, StateMachine
@@ -58,6 +67,12 @@ console = Console()
 class Agent:
     """The central orchestrator for Ice AI."""
 
+    CONFIRMATION_QUESTIONS = {
+        "I am about to delete that file. Are you certain you wish to proceed, sir?",
+        "Shall I go ahead and close all other tabs, sir?",
+        "Would you like me to send this email now, sir?",
+    }
+
     def __init__(self, node_id: str | None = None, is_coordinator: bool = False) -> None:
         cfg.validate()
 
@@ -77,6 +92,9 @@ class Agent:
         # the missing slot and is merged back into the original task before
         # it reaches the planner.
         self._pending_clarification: dict[str, str] | None = None
+        # Pending confirmation for destructive / irreversible actions.
+        # Set before execution; cleared on YES (proceed) or NO (abort).
+        self._pending_confirmation: dict | None = None
         self._register_abort_hotkey()
 
         self._ui = get_ui()
@@ -117,15 +135,25 @@ class Agent:
             self._coordinator.start()
             self._start_node("127.0.0.1", 8765)
         else:
-            logger.info("[Agent] Looking for Coordinator via mDNS...")
-            disc = CoordinatorDiscoverer()
-            addr = disc.wait_for_coordinator(timeout=10.0)
-            if addr:
-                self.is_active = False
-                self._start_node(addr[0], addr[1])
-            else:
-                logger.warning("[Agent] No coordinator found. Running in standalone mode.")
-            disc.close()
+            def _bg_discover_coordinator():
+                try:
+                    logger.info("[Agent] Looking for Coordinator via mDNS (background)...")
+                    disc = CoordinatorDiscoverer()
+                    addr = disc.wait_for_coordinator(timeout=1.5)
+                    if addr:
+                        self.is_active = False
+                        self._start_node(addr[0], addr[1])
+                    else:
+                        logger.info("[Agent] No coordinator found. Running in standalone mode.")
+                    disc.close()
+                except Exception as e:
+                    logger.debug(f"[Agent] Background coordinator discovery failed: {e}")
+
+            threading.Thread(
+                target=_bg_discover_coordinator,
+                daemon=True,
+                name="CoordinatorDiscoverer",
+            ).start()
 
         # Monitor (SSIM based)
         self._monitor = ScreenMonitor(fps=cfg.agent.monitor_fps)
@@ -144,11 +172,20 @@ class Agent:
         self.planner = Planner()
         self.recovery = RecoveryWaterfall()
 
+        # Phase 10: Init temporal vision + scene graph singletons
+        if _PHASE10:
+            self._temporal = get_temporal()
+        else:
+            self._temporal = None
+
         from ice.conversation import ConversationManager
         self._conv_manager = ConversationManager()
 
         from ice.kernel import Executive
         self.executive = Executive()
+
+        from ice.cloud_bridge import CloudBridge
+        self.cloud_bridge = CloudBridge()
 
         from ice.notification_watcher import NotificationWatcher
         self.notification_watcher = NotificationWatcher(self)
@@ -469,11 +506,13 @@ class Agent:
                     continue
                     
                 # ── Deterministic router (fast-path, no network) ──────────────────
-                # Try local shortcut matching FIRST. If a shortcut matches, skip
-                # the LLM typo-correction step entirely to save latency + API cost.
+                # Try local shortcut matching FIRST. If a shortcut matches, execute
+                # it directly, confirm to user, and skip double queueing.
                 if try_shortcut(command):
                     logger.info(f"[Voice] Shortcut fast-path handled: '{command}'")
-                    self._floating_ui.type_transcript(command)
+                    app_name = command.replace("open ", "").replace("launch ", "").strip()
+                    say(f"Opening {app_name}, sir.")
+                    self._floating_ui.restore_after_task(f"Opened {app_name}")
                     continue
 
                 # ── LLM Clarification (only for complex commands) ──────────────────
@@ -631,7 +670,7 @@ class Agent:
 
                 # ── Intent routing via ConversationManager ──
                 try:
-                    result = self._conv_manager.process(command)
+                    result = self._conv_manager.process(command, world_state=self.world_state)
                     intent = result.get("intent", "unknown")
                     emotion = result.get("emotion", "neutral")
                     logger.info(f"[Agent] Intent: {intent} | Emotion: {emotion}")
@@ -686,6 +725,12 @@ class Agent:
         self._sm.transition(State.PLANNING)
         self._ui.emit("state", "PLANNING")
         self.world_state.reset_for_new_task(command)
+
+        # Phase 1: Decoupled Butler acknowledgment (perceived zero latency)
+        try:
+            say_async_acknowledgment(command)
+        except Exception as ack_err:
+            logger.debug(f"[Agent] Async acknowledgment skipped: {ack_err}")
 
         # ── OBSERVE callback ─────────────────────────────────────────────────
         def _observe() -> Observation:
@@ -756,7 +801,14 @@ class Agent:
 
                 recall_context: list[str] = []
                 try:
-                    recall_context = self.memory_agent.recall(prompt) or []
+                    recall_context = list(self.memory_agent.recall(prompt) or [])
+                except Exception:
+                    pass
+                try:
+                    from ice.kernel.reflection import get_relevant_lesson
+                    lesson = get_relevant_lesson(prompt)
+                    if lesson and lesson not in recall_context:
+                        recall_context.insert(0, f"Reflexion Lesson: {lesson}")
                 except Exception:
                     pass
 
@@ -784,7 +836,15 @@ class Agent:
 
                 macro_actions = {"open_app", "open_url", "new_tab", "open_new_tab", "search_web",
                                  "batch", "mcp_call", "whatsapp_send_message", "whatsapp_send_media",
-                                 "run_blender_script"}
+                                 "whatsapp_open_chat", "whatsapp_search_messages",
+                                 "run_blender_script", "run_blender_animation",
+                "create_small_game", "build_game", "run_blender_animation",
+                                 "create_small_game", "build_game"}
+                logger.debug(
+                    f"[Teamwork] MemoryAgent={len(recall_context)} hints | "
+                    f"Window={str((snapshot.active_window or {}).get('title', ''))[:40]!r} | "
+                    f"ReasoningAgent->{action_type}"
+                )
                 level = ActionLevel.MACRO if action_type in macro_actions else ActionLevel.PRIMITIVE
 
                 high_risk = {"hotkey", "batch", "run_blender_script", "whatsapp_send_message"}
@@ -833,21 +893,46 @@ class Agent:
                 return True, None
 
             if atype == "whatsapp_send_media":
-                from ice.whatsapp_desktop import send_media_safe
-                res = send_media_safe(
-                    params.get("contact", ""),
-                    params.get("media_path", ""),
-                    params.get("caption", ""),
+                from ice.skills.whatsapp.kernel import get_whatsapp_kernel
+                result = get_whatsapp_kernel().execute_sync(
+                    "SEND_MEDIA",
+                    target=params.get("contact", ""),
+                    media_path=params.get("media_path", ""),
+                    caption=params.get("caption", ""),
+                    source="agent",
+                    idempotency_key=action.action_id,
                 )
-                return bool(res), None
+                return result.success, {"operation_id": result.operation_id}
 
             if atype == "whatsapp_send_message":
-                from ice.whatsapp_desktop import send_message_safe
-                res = send_message_safe(
-                    params.get("contact", ""),
-                    params.get("message", ""),
+                from ice.skills.whatsapp.kernel import get_whatsapp_kernel
+                contact = params.get("contact", "")
+                msg_body = params.get("message", "")
+                # ── Destructive-action confirmation gate ──────────────────────
+                confirm_q = (
+                    f"I have composed a WhatsApp message to {contact}: '{msg_body[:60]}'. "
+                    f"Shall I send it now, sir?"
                 )
-                return bool(res), None
+                if not self._confirm_action("whatsapp_send", confirm_q):
+                    say("Understood, sir. I will not send the message.")
+                    self._ui.emit("chat", "Message send cancelled.")
+                    return False, {"cancelled": True}
+                # ─────────────────────────────────────────────────────────────
+                result = get_whatsapp_kernel().execute_sync(
+                    "SEND_TEXT",
+                    target=contact,
+                    message=msg_body,
+                    source="agent",
+                    idempotency_key=action.action_id,
+                )
+                if result and result.success:
+                    say(f"Done, sir. The WhatsApp message to {contact} has been dispatched.")
+                    self._ui.emit("chat", f"✓ Message sent to {contact}: '{msg_body}'")
+                else:
+                    err_msg = getattr(result, "error", "") if result else "Unknown error"
+                    say(f"I apologize, sir. I was unable to dispatch the WhatsApp message to {contact}.")
+                    self._ui.emit("chat", f"✗ WhatsApp send failed: {err_msg}")
+                return bool(result and result.success), {"operation_id": getattr(result, "operation_id", "")}
 
             if atype == "mcp_call":
                 decision = ActionDecision(
@@ -855,19 +940,160 @@ class Agent:
                     params=params,
                     thought=action.thought,
                 )
+                tool_name = params.get("tool", "")
+                # ── Destructive-action confirmation: sending email ─────────────
+                if tool_name in ("send_message", "send_email", "gmail_send", "send_reply", "create_draft"):
+                    confirm_q = "Would you like me to send this email now, sir?"
+                    if not self._confirm_action("gmail_send", confirm_q):
+                        say("Understood, sir. Email not sent.")
+                        self._ui.emit("chat", "Email send cancelled.")
+                        return False, {"cancelled": True}
+                # ─────────────────────────────────────────────────────────────
                 res = self.executor_agent.execute(decision, self.world_state)
+                tool_name = params.get("tool", "")
+                if res and tool_name == "calendar.list_events":
+                    speech = self._format_calendar_result(self.world_state, command)
+                    if speech:
+                        say(speech)
+                        self._ui.emit("chat", speech)
+                        self.world_state.last_speech = speech
+                        return True, {"calendar": speech}
+                elif res and tool_name == "calendar.create_event":
+                    summary = params.get("arguments", {}).get("summary") or "Event"
+                    start_time = params.get("arguments", {}).get("start", "")
+                    time_str = ""
+                    if "T" in str(start_time):
+                        try:
+                            from datetime import datetime
+                            dt_obj = datetime.fromisoformat(str(start_time).replace("Z", "+00:00"))
+                            time_str = f" for {dt_obj.strftime('%I:%M %p')}"
+                        except Exception:
+                            pass
+                    speech = f"I've added '{summary}' to your calendar{time_str}, sir."
+                    say(speech)
+                    self._ui.emit("chat", speech)
+                    self.world_state.last_speech = speech
+                    return True, {"calendar_created": speech}
+                elif res and tool_name == "calendar.delete_event":
+                    speech = "The calendar event has been deleted, sir."
+                    say(speech)
+                    self._ui.emit("chat", speech)
+                    self.world_state.last_speech = speech
+                    return True, {"calendar_deleted": speech}
+                elif res and tool_name == "calendar.update_event":
+                    speech = "I've updated the event on your calendar, sir."
+                    say(speech)
+                    self._ui.emit("chat", speech)
+                    self.world_state.last_speech = speech
+                    return True, {"calendar_updated": speech}
+                elif res and tool_name == "drive.create_folder":
+                    name = params.get("arguments", {}).get("name", "folder")
+                    speech = f"I've created the folder '{name}' on Google Drive, sir."
+                    say(speech)
+                    self._ui.emit("chat", speech)
+                    self.world_state.last_speech = speech
+                    return True, {"drive_folder_created": speech}
+                elif res and tool_name == "docs.create_document":
+                    title = params.get("arguments", {}).get("title", "document")
+                    speech = f"I've created the document '{title}' in Google Docs, sir."
+                    say(speech)
+                    self._ui.emit("chat", speech)
+                    self.world_state.last_speech = speech
+                    return True, {"doc_created": speech}
+                elif res and tool_name == "sheets.create_spreadsheet":
+                    title = params.get("arguments", {}).get("title", "spreadsheet")
+                    speech = f"I've created the spreadsheet '{title}' in Google Sheets, sir."
+                    say(speech)
+                    self._ui.emit("chat", speech)
+                    self.world_state.last_speech = speech
+                    return True, {"sheet_created": speech}
+                elif res and tool_name == "slides.create_presentation":
+                    title = params.get("arguments", {}).get("title", "presentation")
+                    speech = f"I've created the presentation '{title}' in Google Slides, sir."
+                    say(speech)
+                    self._ui.emit("chat", speech)
+                    self.world_state.last_speech = speech
+                    return True, {"slide_created": speech}
+                elif res and tool_name in ("send_message", "gmail_send"):
+                    speech = "Your email has been dispatched, sir."
+                    say(speech)
+                    self._ui.emit("chat", speech)
+                    self.world_state.last_speech = speech
+                    return True, {"email_sent": speech}
+                elif res and tool_name == "create_draft":
+                    speech = "I've created the draft in your Gmail account, sir."
+                    say(speech)
+                    self._ui.emit("chat", speech)
+                    self.world_state.last_speech = speech
+                    return True, {"draft_created": speech}
+                elif res and tool_name == "read_latest_message":
+                    speech = self._format_latest_email(self.world_state)
+                    if not speech:
+                        speech = "You have no new messages in your inbox, sir."
+                    say(speech)
+                    self._ui.emit("chat", speech)
+                    self.world_state.last_speech = speech
+                    return True, {"email": speech}
                 return bool(res), None
+
+            if atype == "set_volume":
+                act_module.execute({"action": atype, "params": params})
+                raw_level = params.get("level", 0.5)
+                try:
+                    lvl = float(raw_level)
+                except (TypeError, ValueError):
+                    lvl = 0.5
+                if lvl > 1.0 and lvl <= 100.0:
+                    lvl = lvl / 100.0
+                lvl = max(0.0, min(1.0, lvl))
+                pct = int(round(lvl * 100))
+                feedback = f"Volume set to {pct} percent, sir."
+                say(feedback)
+                self._ui.emit("chat", feedback)
+                self.world_state.last_speech = feedback
+                return True, {"volume": pct}
 
             os_actions = {
                 "click", "double_click", "right_click", "drag",
                 "type", "scroll", "hotkey", "press", "keypress",
                 "screenshot",
-                "open_url", "open_app", "new_tab", "open_new_tab", "search_web",
+                "open_url", "open_app", "launch_app", "new_tab", "open_new_tab", "search_web",
                 "click_by_role", "fill_by_label", "read_text",
-                "run_blender_script",
+                "run_blender_script", "run_blender_animation",
+                "create_small_game", "build_game", "run_blender_animation",
+                "create_small_game", "build_game",
+                "whatsapp_open_chat", "whatsapp_search_messages",
                 "batch",
+                "set_volume",
             }
             if atype in os_actions:
+                # ── Destructive-action confirmation gate ──────────────────────
+                if atype in ("close_all_windows", "close_windows"):
+                    confirm_q = "Shall I go ahead and close all other tabs, sir?"
+                    if not self._confirm_action("close_all_windows", confirm_q):
+                        say("Understood, sir. I will leave the windows open.")
+                        self._ui.emit("chat", "Close-all-windows cancelled.")
+                        return False, {"cancelled": True}
+                elif atype in ("delete_file", "remove_file"):
+                    confirm_q = "I am about to delete that file. Are you certain you wish to proceed, sir?"
+                    if not self._confirm_action("delete_file", confirm_q):
+                        say("Understood, sir. I will not delete the file.")
+                        self._ui.emit("chat", "File deletion cancelled.")
+                        return False, {"cancelled": True}
+                # Also gate hotkey combos that close all windows (e.g. alt+f4 loops)
+                elif atype == "hotkey":
+                    keys = params.get("keys", [])
+                    if isinstance(keys, str):
+                        keys = [keys]
+                    _close_combos = {("alt", "f4"), ("win", "d")}
+                    _key_set = {k.lower() for k in keys}
+                    if _key_set in [set(c) for c in _close_combos] and "close all" in command.lower():
+                        confirm_q = "Shall I go ahead and close all other tabs, sir?"
+                        if not self._confirm_action("close_all_windows_hotkey", confirm_q):
+                            say("Understood, sir. Cancelled.")
+                            self._ui.emit("chat", "Action cancelled.")
+                            return False, {"cancelled": True}
+                # ─────────────────────────────────────────────────────────────
                 try:
                     result = act_module.execute({"action": atype, "params": params})
                     if atype in ("click", "double_click", "hotkey", "type", "fill_by_label"):
@@ -936,7 +1162,47 @@ class Agent:
             return False
 
 
+    def _try_cloud_offload(self, command: str) -> bool:
+        """Optionally offload eligible goals to ICE Cloud 2.0 when enabled via env."""
+        import os
+
+        if os.environ.get("ICE_CLOUD_OFFLOAD_ENABLED", "").strip().lower() not in ("1", "true", "yes"):
+            return False
+        bridge = getattr(self, "cloud_bridge", None)
+        if bridge is None or not bridge.enabled:
+            return False
+        allowed_raw = os.environ.get("ICE_CLOUD_OFFLOAD_BRAINS", "research,system").strip().lower()
+        allowed_brains = {b.strip() for b in allowed_raw.split(",") if b.strip()}
+
+        # Dry-run route first so we only submit if the routed brain is in allowed_brains
+        routed = bridge.maybe_offload(command, auto_submit=False)
+        if not routed or not routed.get("decision"):
+            return False
+        decision = routed["decision"]
+        brain_id = str(decision.get("brain_id", ""))
+        if decision.get("needs_clarification"):
+            return False
+        if "*" not in allowed_brains and "all" not in allowed_brains and brain_id not in allowed_brains:
+            return False
+
+        submitted = bridge.maybe_offload(command, auto_submit=True)
+        if not submitted or not submitted.get("job"):
+            return False
+        job = submitted["job"]
+        job_id = job.get("job_id", "unknown")
+        status_str = job.get("status", "QUEUED")
+        if status_str == "WAITING":
+            msg = f"ICE Cloud queued {brain_id} job {job_id} — awaiting your approval."
+        else:
+            msg = f"Offloaded to ICE Cloud ({brain_id}, job {job_id})."
+        logger.info(f"[CloudBridge] {msg}")
+        self._ui.emit("chat", msg)
+        self._ui.emit("done", True)
+        return True
+
     def _execute_task(self, command: str) -> bool:
+        if self._try_cloud_offload(command):
+            return True
         if getattr(self, "executive", None) is not None:
             return self._execute_task_kernel(command)
         self._task_active = True
@@ -1003,6 +1269,21 @@ class Agent:
             specialist_name = (specialist_plan[0].get("skill") if isinstance(specialist_plan, list) and specialist_plan else "specialist")
             logger.info("[Agent] Routed task to the %s specialist workflow.", specialist_name)
             plan_steps = specialist_plan
+        elif _is_multi_app:
+            # UFO / Cradle Dual-Agent Hierarchy for multi-application workflows
+            from ice.agents.ufo import HostAgent
+            host = HostAgent(executive=self.executive)
+            logger.info(f"[Agent] Routing multi-app task to UFO HostAgent: {command}")
+            if host.execute_cross_app_task(command):
+                self._sm.transition(State.IDLE)
+                self._ui.emit("state", "IDLE")
+                self._ui.emit("done", True)
+                result_msg = f"✓ Completed cross-app task: {command}"
+                say(result_msg)
+                self._floating_ui.restore_after_task(result_msg)
+                self._task_active = False
+                return True
+            plan_steps = self.planner.plan(command, self.world_state)
         else:
             # Phase 10: Check Skill Library
             skill = self.memory_agent.find_skill(command)
@@ -1046,12 +1327,20 @@ class Agent:
                 self._floating_ui.restore_after_task(message)
                 self._task_active = False
                 return False
-            ready_tasks = self.world_state.get_ready_tasks()
+            from ice.dag_scheduler import DAGScheduler
+            ready_tasks = DAGScheduler.get_next_runnable_tasks(self.world_state.task_graph)
             
             if not ready_tasks:
                 if not self.world_state.get_in_progress_tasks():
-                    logger.error("[Agent] Task graph deadlock: No ready tasks and no tasks in progress.")
-                    break
+                    # Check if cyclic nodes exist and sanitize them before giving up
+                    is_valid, _, cyclic = DAGScheduler.validate_and_order(self.world_state.task_graph)
+                    if not is_valid and cyclic:
+                        logger.warning(f"[Agent] Resolving deadlock by sanitizing cyclic nodes: {cyclic}")
+                        DAGScheduler.sanitize_cycles(self.world_state.task_graph)
+                        ready_tasks = DAGScheduler.get_next_runnable_tasks(self.world_state.task_graph)
+                    if not ready_tasks:
+                        logger.error("[Agent] Task graph deadlock: No ready tasks and no tasks in progress.")
+                        break
                 time.sleep(0.1)
                 continue
                 
@@ -1115,33 +1404,88 @@ class Agent:
         """
         s = f"{subgoal} {full_command}".lower()
 
-        # Calendar reads must use the user's local day boundaries. UTC
-        # midnight is wrong for Asia/Kolkata and can omit events near midnight.
-        if "calendar" in s and any(word in s for word in ("today", "tomorrow", "schedule", "event")):
-            from datetime import datetime, timedelta
+        # Calendar reads & creates must use the user's local day boundaries.
+        if any(w in s for w in ("calendar", "calender", "schedule", "agenda", "events", "meetings", "appointments")):
+            from datetime import datetime, timedelta, time as dt_time
             from zoneinfo import ZoneInfo
+            try:
+                local_zone = ZoneInfo("Asia/Kolkata")
+            except Exception:
+                from datetime import timezone
+                local_zone = datetime.now().astimezone().tzinfo or timezone.utc
 
-            local_zone = ZoneInfo("Asia/Kolkata")
             local_now = datetime.now(local_zone)
             day = local_now.date()
-            if "tomorrow" in s:
+            if any(t in s for t in ("tomorrow", "towmmorow", "tommorow", "tomorow", "tmrw")):
                 day += timedelta(days=1)
-            start = datetime.combine(day, datetime.min.time(), tzinfo=local_zone)
-            end = start + timedelta(days=1)
-            return {
-                "action": "mcp_call",
-                "params": {
-                    "server": "google_workspace",
-                    "tool": "calendar.list_events",
-                    "arguments": {
-                        "calendar_id": "primary",
-                        "time_min": start.isoformat(),
-                        "time_max": end.isoformat(),
-                        "max_results": 100,
+
+            is_create = any(w in s for w in (
+                "create", "make a", "make an", "make", "add", "new event", "schedule a",
+                "schedule an", "schedule event", "scheule", "set up", "book", "remind me to", "reminder"
+            )) and not any(w in s for w in ("what is", "what are", "show", "list", "check my", "read my", "view my"))
+
+            if is_create:
+                import re
+                target_str = full_command or subgoal
+                m_title = re.search(r'(?:named|called|title[d]?)\s+([a-zA-Z0-9_\-\s]+?)(?:\s+(?:on|for|at|with|tomorrow|today)|$)', target_str, re.I)
+                if m_title:
+                    summary = m_title.group(1).strip()
+                else:
+                    m_meet = re.search(r'(?:meeting with|appointment with|meeting)\s+([a-zA-Z0-9_\-\.\s]+?)(?:\s+(?:on|for|at|tomorrow|today)|$)', target_str, re.I)
+                    if m_meet:
+                        summary = f"Meeting with {m_meet.group(1).strip()}"
+                    else:
+                        m_ev = re.search(r'(?:event|schedule|add)\s+([a-zA-Z0-9_\-\s]+?)(?:\s+(?:on|for|at|tomorrow|today)|$)', target_str, re.I)
+                        summary = m_ev.group(1).strip() if m_ev else "Scheduled Event"
+                summary = summary.title()
+
+                m_time = re.search(r'\b(?:at|from)\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b', target_str, re.I)
+                if m_time:
+                    hr = int(m_time.group(1))
+                    mn = int(m_time.group(2)) if m_time.group(2) else 0
+                    ampm = (m_time.group(3) or "").lower()
+                    if ampm == "pm" and hr < 12:
+                        hr += 12
+                    elif ampm == "am" and hr == 12:
+                        hr = 0
+                else:
+                    hr, mn = 10, 0
+
+                start_dt = datetime.combine(day, dt_time(hr, mn), tzinfo=local_zone)
+                end_dt = start_dt + timedelta(hours=1)
+
+                return {
+                    "action": "mcp_call",
+                    "params": {
+                        "server": "google_workspace",
+                        "tool": "calendar.create_event",
+                        "arguments": {
+                            "calendar_id": "primary",
+                            "summary": summary,
+                            "start": start_dt.isoformat(),
+                            "end": end_dt.isoformat(),
+                        },
                     },
-                },
-                "thought": f"Reading Google Calendar using local {day.isoformat()} boundaries.",
-            }
+                    "thought": f"Fast-path: scheduling Google Calendar event '{summary}' on {day.isoformat()} at {start_dt.strftime('%I:%M %p')}.",
+                }
+
+            elif any(word in s for word in ("today", "tomorrow", "towmmorow", "tommorow", "event", "what", "show", "check", "list", "have", "my", "schedule", "agenda", "meeting", "read", "view")):
+                start = datetime.combine(day, datetime.min.time(), tzinfo=local_zone)
+                end = start + timedelta(days=1)
+                return {
+                    "action": "mcp_call",
+                    "params": {
+                        "server": "google_workspace",
+                        "tool": "calendar.list_events",
+                        "arguments": {
+                            "calendar_id": "primary",
+                            "time_min": start.isoformat(),
+                            "time_max": end.isoformat(),
+                            "max_results": 100,
+                        },
+                    },
+                    "thought": f"Reading Google Calendar using local {day.isoformat()} boundaries.",
+                }
 
         # Gmail: read latest message
         if any(kw in s for kw in (
@@ -1173,6 +1517,109 @@ class Agent:
                 "params": {"server": "gmail", "tool": "list_labels", "arguments": {}},
                 "thought": "Fast-path: listing Gmail labels via MCP API."
             }
+
+        # Google Drive / Docs / Sheets / Slides Fast-Path
+        target_cmd = full_command or subgoal
+        if any(w in s for w in ("drive", "google doc", "google sheet", "spreadsheet", "google slide", "presentation")):
+            import re
+            # 1. Drive Search
+            if any(w in s for w in ("drive", "google drive")) and any(w in s for w in ("search", "find", "lookup")):
+                m_search = re.search(r'(?:search\s+for|find)\s+(.+?)\s+(?:on|in)\s+(?:my\s+|google\s+)?drive', target_cmd, re.I)
+                q_drive = m_search.group(1).strip(" '\"") if m_search else None
+                if not q_drive:
+                    m_search2 = re.search(r'(?:search\s+(?:files\s+on\s+)?(?:my\s+|google\s+)?drive\s+(?:for\s+)?|find\s+files\s+on\s+(?:my\s+|google\s+)?drive\s+(?:for\s+)?)\s*(.+)', target_cmd, re.I)
+                    if m_search2:
+                        q_drive = m_search2.group(1).strip(" '\"")
+                if q_drive:
+                    return {
+                        "action": "mcp_call",
+                        "params": {"server": "google_workspace", "tool": "drive.search_files", "arguments": {"query": q_drive}},
+                        "thought": f"Fast-path: searching Google Drive for '{q_drive}'."
+                    }
+
+            # 2. Drive Create Folder
+            if any(w in s for w in ("folder", "dir", "directory")) and any(w in s for w in ("create", "make", "new", "add")) and any(w in s for w in ("drive", "google drive")):
+                folder_name = None
+                m_f1 = re.search(r'(?:create|make|add|new)\s+(?:a\s+)?(?:google\s+)?drive\s+folder\s+(?:named|called)?\s*(.+)', target_cmd, re.I)
+                if m_f1:
+                    folder_name = m_f1.group(1).strip(" '\"")
+                    folder_name = re.sub(r'\s+(?:on|in)\s+(?:my\s+|google\s+)?drive$', '', folder_name, flags=re.I).strip(" '\"")
+                if not folder_name:
+                    m_f2 = re.search(r'(?:create|make|add|new)\s+(?:a\s+)?folder\s+(?:named|called)\s+(.+?)(?:\s+(?:on|in)\s+(?:my\s+|google\s+)?drive|$)', target_cmd, re.I)
+                    if m_f2:
+                        folder_name = m_f2.group(1).strip(" '\"")
+                if not folder_name:
+                    m_f3 = re.search(r'(?:create|make|add|new)\s+(?:a\s+)?folder\s+(.+?)\s+(?:on|in)\s+(?:my\s+|google\s+)?drive', target_cmd, re.I)
+                    if m_f3:
+                        folder_name = m_f3.group(1).strip(" '\"")
+                if folder_name:
+                    return {
+                        "action": "mcp_call",
+                        "params": {"server": "google_workspace", "tool": "drive.create_folder", "arguments": {"name": folder_name}},
+                        "thought": f"Fast-path: creating Google Drive folder '{folder_name}'."
+                    }
+
+            # 3. Docs Create Document
+            if any(w in s for w in ("doc", "document")) and any(w in s for w in ("create", "make", "new", "add")):
+                doc_title = None
+                m_d1 = re.search(r'(?:create|make|new|add)\s+(?:a\s+)?(?:google\s+)?(?:doc|document)\s+(?:named|called|title[d]?)\s+(.+)', target_cmd, re.I)
+                if m_d1:
+                    doc_title = m_d1.group(1).strip(" '\"")
+                    doc_title = re.sub(r'\s+(?:in|on)\s+google\s+docs?$', '', doc_title, flags=re.I).strip(" '\"")
+                elif "google" in s:
+                    m_d2 = re.search(r'(?:create|make|new|add)\s+(?:a\s+)?google\s+(?:doc|document)\s+(.+)', target_cmd, re.I)
+                    if m_d2:
+                        doc_title = m_d2.group(1).strip(" '\"")
+                if doc_title:
+                    return {
+                        "action": "mcp_call",
+                        "params": {"server": "google_workspace", "tool": "docs.create_document", "arguments": {"title": doc_title}},
+                        "thought": f"Fast-path: creating Google Docs document '{doc_title}'."
+                    }
+
+            # 4. Sheets Create Spreadsheet
+            if any(w in s for w in ("sheet", "sheets", "spreadsheet", "spread sheet")) and any(w in s for w in ("create", "make", "new", "add")):
+                sheet_title = None
+                m_s1 = re.search(r'(?:create|make|new|add)\s+(?:a\s+)?(?:google\s+)?(?:spreadsheet|sheet|spread\s+sheet)\s+(?:named|called|title[d]?)\s+(.+)', target_cmd, re.I)
+                if m_s1:
+                    sheet_title = m_s1.group(1).strip(" '\"")
+                    sheet_title = re.sub(r'\s+(?:in|on)\s+google\s+sheets?$', '', sheet_title, flags=re.I).strip(" '\"")
+                elif "spreadsheet" in s or "google" in s:
+                    m_s2 = re.search(r'(?:create|make|new|add)\s+(?:a\s+)?(?:google\s+)?(?:spreadsheet|spread\s+sheet)\s+(.+)', target_cmd, re.I)
+                    if m_s2:
+                        sheet_title = m_s2.group(1).strip(" '\"")
+                    else:
+                        m_s3 = re.search(r'(?:create|make|new|add)\s+(?:a\s+)?google\s+sheet\s+(.+)', target_cmd, re.I)
+                        if m_s3:
+                            sheet_title = m_s3.group(1).strip(" '\"")
+                if sheet_title:
+                    return {
+                        "action": "mcp_call",
+                        "params": {"server": "google_workspace", "tool": "sheets.create_spreadsheet", "arguments": {"title": sheet_title}},
+                        "thought": f"Fast-path: creating Google Sheets spreadsheet '{sheet_title}'."
+                    }
+
+            # 5. Slides Create Presentation
+            if any(w in s for w in ("presentation", "slide", "slides", "powerpoint")) and any(w in s for w in ("create", "make", "new", "add")):
+                slide_title = None
+                m_p1 = re.search(r'(?:create|make|new|add)\s+(?:a\s+)?(?:google\s+)?(?:presentation|slide|slides)\s+(?:named|called|title[d]?)\s+(.+)', target_cmd, re.I)
+                if m_p1:
+                    slide_title = m_p1.group(1).strip(" '\"")
+                    slide_title = re.sub(r'\s+(?:in|on)\s+google\s+slides?$', '', slide_title, flags=re.I).strip(" '\"")
+                elif "presentation" in s or "google" in s:
+                    m_p2 = re.search(r'(?:create|make|new|add)\s+(?:a\s+)?(?:google\s+)?presentation\s+(.+)', target_cmd, re.I)
+                    if m_p2:
+                        slide_title = m_p2.group(1).strip(" '\"")
+                    else:
+                        m_p3 = re.search(r'(?:create|make|new|add)\s+(?:a\s+)?google\s+(?:slide|slides)\s+(.+)', target_cmd, re.I)
+                        if m_p3:
+                            slide_title = m_p3.group(1).strip(" '\"")
+                if slide_title:
+                    return {
+                        "action": "mcp_call",
+                        "params": {"server": "google_workspace", "tool": "slides.create_presentation", "arguments": {"title": slide_title}},
+                        "thought": f"Fast-path: creating Google Slides presentation '{slide_title}'."
+                    }
 
         return None
 
@@ -1241,7 +1688,11 @@ class Agent:
             "save the file", "save file", "save the document",
             "windows path", "\\\\", "d:/", "c:/",
         )
-        cloud_markers = ("google drive", "drive storage", "cloud storage", "onedrive")
+        cloud_markers = (
+            "google drive", "drive storage", "cloud storage", "onedrive",
+            "on drive", "in drive", "my drive", "google doc", "google sheet",
+            "google slide", "google docs", "google sheets", "google slides",
+        )
         return (
             (any(marker in value for marker in local_markers) or bool(re.search(r"\b[\w.-]+\.(txt|md|csv|json|log)\b", value)))
             and not any(marker in value for marker in cloud_markers)
@@ -1269,6 +1720,34 @@ class Agent:
             return "What would you like me to do?"
         if Agent._ambiguous_reference(value):
             return "What should I act on? Please name the app, file, page, or button."
+
+        # ── Destructive-action confirmation prompts ───────────────────────────
+        # 1. Deleting/removing files or directories
+        if (
+            re.search(r"\b(delete|remove|erase)\b.*\b(file|folder|directory|dir)\b", value)
+            or re.search(r"\b(delete|remove|erase)\s+(?:that|this|the)\s+file\b", value)
+            or re.search(r"\b(delete|remove|erase)\s+[\w\-./\\]+\.(txt|md|csv|json|log|py|exe|docx?|xlsx?|zip|pdf|png|jpg|html|yaml|yml|toml)\b", value)
+        ):
+            return "I am about to delete that file. Are you certain you wish to proceed, sir?"
+
+        # 2. Closing all tabs/windows
+        if (
+            re.search(r"\bclose\s+all\b.*\b(tabs?|windows?)\b", value)
+            or re.search(r"\bclose\s+(?:all\s+)?other\s+(?:browser\s+)?tabs?\b", value)
+            or re.search(r"\bclose\s+all\s+(?:other\s+)?(?:open\s+)?(?:browser\s+)?(?:tabs?|windows?)\b", value)
+            or re.search(r"\b(close|shut)\s+all\s+(?:tabs?|windows?)\b", value)
+        ):
+            return "Shall I go ahead and close all other tabs, sir?"
+
+        # 3. Sending unscheduled/blind emails
+        if (
+            re.search(r"\b(unscheduled|blind)\s+emails?\b", value)
+            or re.search(r"\b(send|dispatch)\s+(?:this|the|that|an?|unscheduled|blind)\s+email\b", value)
+            or re.match(r"^send\s+email(?:\s+now)?$", value)
+            or re.match(r"^(send|forward)\b.*\b(email|mail)\b", value)
+        ):
+            return "Would you like me to send this email now, sir?"
+        # ─────────────────────────────────────────────────────────────────────
 
         exact_questions = {
             "open": "What should I open? Please name the app, file, folder, or website.",
@@ -1315,19 +1794,174 @@ class Agent:
             if missing_date or missing_time:
                 return "What is the event title, date, and time?"
 
+        # Volume adjustment missing target percentage/level
+        if re.search(r"\b(?:increase|decrease|lower|raise|turn\s+up|turn\s+down|change|set)\s+(?:the\s+)?volume\b", value, re.IGNORECASE):
+            has_level = re.search(r"\b\d{1,3}\s*%?|\b(?:max|maximum|full|mute|unmute|half|a\s+little|a\s+bit|slightly)\b", value, re.IGNORECASE)
+            if not has_level:
+                return "To what level shall I set the volume, sir? (for instance, 50% or 80%)"
+
         return None
+
+    def _confirm_action(self, action_key: str, question: str) -> bool:
+        """Synchronously ask the user for YES/NO confirmation of a destructive action.
+
+        Uses the floating UI approval mechanism when available; falls back to
+        a command-queue round-trip mechanism so it works in both voice and text modes.
+
+        Returns True if the user confirms, False if they decline or timeout.
+        """
+        # Fast-path: use floating UI approval popup (synchronous wait)
+        try:
+            if hasattr(self, "_floating_ui") and self._floating_ui is not None:
+                granted = self._floating_ui.request_approval(action_key, {}, question)
+                return bool(granted)
+        except Exception:
+            pass
+
+        # Fallback: speak the question and wait for the next command to be YES/NO
+        say(question)
+        self._ui.emit("chat", question)
+        logger.info("[Agent] Awaiting destructive-action confirmation for: %s", action_key)
+
+        import queue as _queue_mod
+        deadline = time.monotonic() + 60.0
+        while time.monotonic() < deadline and not self._abort.is_set():
+            try:
+                cmd = self._ui.command_queue.get(timeout=1.0)
+            except _queue_mod.Empty:
+                continue
+            answer = " ".join(str(cmd or "").lower().split()).strip(" .!?;")
+            if answer in {
+                "yes", "yeah", "yep", "y", "sure", "proceed", "confirm",
+                "ok", "okay", "send it", "do it", "go ahead",
+            }:
+                return True
+            if answer in {
+                "no", "nope", "n", "cancel", "stop", "abort",
+                "don't", "do not", "never mind", "nevermind",
+            }:
+                return False
+            # Unrelated command: put it back for normal processing and treat as NO
+            try:
+                self._ui.command_queue.put_nowait(cmd)
+            except Exception:
+                pass
+            return False
+
+        return False  # Timeout → safe default: do NOT proceed
 
     def _apply_contextual_clarification(self, command: str) -> str | None:
         """Ask for missing task context, or merge the user's answer."""
         value = " ".join(str(command or "").split()).strip()
         if self._pending_clarification is not None:
             original = self._pending_clarification.get("original", "").strip()
+            question = self._pending_clarification.get("question", "").strip()
+            is_confirmation = (
+                self._pending_clarification.get("is_confirmation", False)
+                or question in self.CONFIRMATION_QUESTIONS
+                or any(cq in question for cq in (
+                    "Are you certain you wish to proceed, sir?",
+                    "Shall I go ahead and close all other tabs, sir?",
+                    "Would you like me to send this email now, sir?",
+                ))
+            )
             self._pending_clarification = None
+
+            val_lower = value.lower().strip(" .!?;:")
+
+            if is_confirmation:
+                if val_lower in {
+                    "yes", "proceed", "do it", "yeah", "yep", "y", "sure",
+                    "confirm", "ok", "okay", "go ahead", "please do",
+                }:
+                    logger.info("[Context] Action confirmed: %r (answered %r)", original, value)
+                    self._ui.emit("context", {"original": original, "answer": value})
+                    return original
+                elif val_lower in {
+                    "no", "cancel", "stop", "abort", "nope", "n",
+                    "don't", "do not", "never mind", "nevermind",
+                }:
+                    logger.info("[Context] Action cancelled cleanly: %r (answered %r)", original, value)
+                    msg = "Understood, sir. Action cancelled."
+                    self._ui.emit("chat", msg)
+                    say(msg)
+                    self._floating_ui.restore_after_task(msg)
+                    return None
+                else:
+                    logger.info("[Context] Action cancelled due to unrecognized reply: %r (answered %r)", original, value)
+                    msg = "Understood, sir. Action cancelled."
+                    self._ui.emit("chat", msg)
+                    say(msg)
+                    self._floating_ui.restore_after_task(msg)
+                    return None
+
             # A stop/cancel reply must remain a control command, not become
             # task context.
             if value.lower().strip(" .!?;") in {"cancel", "stop", "abort", "never mind"}:
                 return value
-            if self._ambiguous_reference(original):
+            
+            # If pending notification clarification (e.g. "handle Gmail message from Pinterest")
+            # and the user says an unrelated, full standalone command (e.g., "Create a 3D low-poly coffee cup in Blender")
+            if original.startswith("handle ") and any(src in original.lower() for src in ("gmail", "whatsapp", "email", "mail")):
+                # Check if user reply is accepting the prompt ('read the mail', 'read it', 'yes', 'open it', etc.)
+                is_affirmative = bool(re.search(
+                    r"\b(yes|read|read it|show|open|open it|check|check it|reply|sure|yeah|yep|proceed|ok|okay|please|go ahead|do it)\b",
+                    value,
+                    re.IGNORECASE,
+                ))
+                is_negative = bool(re.search(
+                    r"\b(no|ignore|dismiss|skip|don't|dont|never mind|nevermind)\b",
+                    value,
+                    re.IGNORECASE,
+                ))
+                if is_negative:
+                    msg = "Understood, sir. Notification dismissed."
+                    self._ui.emit("chat", msg)
+                    say(msg)
+                    return None
+                elif is_affirmative:
+                    # Cleanly map to reading the email or target directly instead of appending
+                    # '. Additional user context: read the mail' which causes repeated clarification loops.
+                    sender_match = re.search(r"from\s+([a-zA-Z0-9_+.\s'-]+)", original, re.IGNORECASE)
+                    sender = sender_match.group(1).strip() if sender_match else ""
+
+                    orig_lower = original.lower()
+                    if any(s in orig_lower for s in ("gmail", "email", "mail")):
+                        if sender:
+                            target_cmd = f"read email from {sender}"
+                        else:
+                            target_cmd = "read latest email"
+                    elif "whatsapp" in orig_lower:
+                        if sender:
+                            target_cmd = f"open WhatsApp chat with {sender}"
+                        else:
+                            target_cmd = "open WhatsApp"
+                    else:
+                        target_cmd = f"read {original}"
+
+                    logger.info("[Context] Notification accepted affirmatively (%r) -> mapped directly to task: %r", value, target_cmd)
+                    self._ui.emit("context", {"original": original, "answer": value, "mapped": target_cmd})
+                    return target_cmd
+                else:
+                    # The user ignored the notification and issued a brand new command!
+                    # Discard the notification prompt and execute the user's fresh command directly.
+                    logger.info("[Context] User issued fresh task instead of notification answer: %r", value)
+                    return value
+
+            # If the original command was an ambiguous volume command and user replies with a number/level
+            if re.search(r"\bvolume\b", original, re.IGNORECASE):
+                num_match = re.search(r"\b(\d{1,3})\b", value)
+                if num_match:
+                    merged = f"set volume to {num_match.group(1)}%"
+                elif re.search(r"\b(max|maximum|full)\b", value, re.IGNORECASE):
+                    merged = "set volume to 100%"
+                elif re.search(r"\b(half)\b", value, re.IGNORECASE):
+                    merged = "set volume to 50%"
+                elif re.search(r"\b(mute)\b", value, re.IGNORECASE):
+                    merged = "mute"
+                else:
+                    merged = f"{original} to {value}"
+            elif self._ambiguous_reference(original):
                 merged = re.sub(
                     r"\b(it|that|this|there|something|them)\b",
                     value,
@@ -1345,7 +1979,19 @@ class Agent:
         if question is None:
             return value
 
-        self._pending_clarification = {"original": value, "question": question}
+        is_conf = (
+            question in self.CONFIRMATION_QUESTIONS
+            or any(cq in question for cq in (
+                "Are you certain you wish to proceed, sir?",
+                "Shall I go ahead and close all other tabs, sir?",
+                "Would you like me to send this email now, sir?",
+            ))
+        )
+        self._pending_clarification = {
+            "original": value,
+            "question": question,
+            "is_confirmation": is_conf,
+        }
         logger.info("[Context] Asking for missing task context: %r", question)
         self._ui.emit("chat", question)
         say(question)
@@ -1932,6 +2578,8 @@ class Agent:
                 say(f"Unrecoverable issue on step '{subgoal}'.")
                 self._sm.transition(State.IDLE)
                 node.state = TaskState.FAILED
+                from ice.dag_scheduler import DAGScheduler
+                DAGScheduler.prune_failed_descendants(self.world_state.task_graph, node.id)
                 self._cancel_plan = True
         else:
             node.state = TaskState.COMPLETED
@@ -1950,6 +2598,8 @@ class Agent:
         except Exception as exc:
             logger.exception(f"[Agent] Background node {node.id} crashed: {exc}")
             node.state = TaskState.FAILED
+            from ice.dag_scheduler import DAGScheduler
+            DAGScheduler.prune_failed_descendants(self.world_state.task_graph, node.id)
             self._cancel_plan = True
 
     def _register_abort_hotkey(self) -> None:
@@ -2014,6 +2664,7 @@ def main() -> None:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     
     parser = argparse.ArgumentParser()
+    parser.add_argument("task", nargs="*", help="Optional task command to execute immediately")
     parser.add_argument("--debug", action="store_true")
     parser.add_argument("--coordinator", action="store_true")
     parser.add_argument("--node-id", type=str)
@@ -2041,7 +2692,13 @@ def main() -> None:
             diagnose=False,
         )
 
-    Agent(args.node_id, args.coordinator).run()
+    agent = Agent(args.node_id, args.coordinator)
+    if args.task:
+        task_str = " ".join(args.task).strip()
+        logger.info(f"[Agent] Executing one-shot CLI task: '{task_str}'")
+        agent._execute_task(task_str)
+    else:
+        agent.run()
 
 if __name__ == "__main__":
     main()

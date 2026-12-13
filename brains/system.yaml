@@ -1,0 +1,18 @@
+brain_id: system
+version: 0.1.0
+status: enabled
+description: Harmless system health, echo, and Milestone 1 foundation verification tasks
+knowledge_namespace: brain_system_v1
+experience_namespace: experience_system_v1
+model_profile: none
+capabilities:
+  - system.ping
+  - system.echo
+data_policy:
+  read: [public_status]
+  write: [job_workspace]
+  deny: [whatsapp_data, blender_assets, secrets]
+network_policy: deny_by_default
+approval_rules:
+  external_side_effect: require_confirmation
+  privileged_destructive: deny_by_default

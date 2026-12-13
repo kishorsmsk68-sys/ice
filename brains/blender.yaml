@@ -1,0 +1,21 @@
+brain_id: blender
+version: 0.1.0
+status: enabled
+description: 3D modelling, materials, animation, and preview rendering
+knowledge_namespace: brain_blender_v1
+experience_namespace: experience_blender_v1
+model_profile: code_reasoning_multimodal
+capabilities:
+  - blender.scene.inspect
+  - blender.scene.plan
+  - blender.script.validate
+  - blender.project.execute
+  - blender.render.preview
+data_policy:
+  read: [blender_assets, public_docs]
+  write: [job_workspace]
+  deny: [whatsapp_data, secrets, host_files]
+network_policy: deny_by_default
+approval_rules:
+  external_side_effect: require_confirmation
+  arbitrary_python: never_direct_execute
