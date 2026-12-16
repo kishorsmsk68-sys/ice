@@ -90,6 +90,20 @@ class CloudWorker:
         return {"prompt": prompt, "is_animation": bool(detect_animation_intent(prompt))}
 
     def _handle_blender_execute(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        sculta_pipe = str(payload.get("sculta_pipe") or "").strip()
+        if sculta_pipe:
+            import tempfile
+            from ice_cloud.sculta_bridge import blender_import_glb_snippet, run_sculta_pipe
+
+            out_dir = payload.get("out_dir") or tempfile.mkdtemp(prefix="ice_sculta_")
+            res = run_sculta_pipe(sculta_pipe, out_dir=out_dir, name=str(payload.get("asset_name") or "sculta_asset"))
+            if not res.get("ok"):
+                raise ValueError(f"Sculta export failed: {res.get('error')}")
+            return {
+                "mode": "sculta_glb",
+                "glb_path": res["glb_path"],
+                "blender_import_code": blender_import_glb_snippet(res["glb_path"]),
+            }
         script_code = str(payload.get("script_code") or "").strip()
         prompt = str(payload.get("prompt") or payload.get("instruction") or "").strip()
         if script_code:

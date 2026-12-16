@@ -8,6 +8,11 @@ RUN useradd -m -u 10001 iceuser
 COPY pyproject.toml ./
 RUN pip install --no-cache-dir fastapi uvicorn pydantic pyyaml httpx
 
+# Install lightweight Sculta (~1.7 MB pure-Rust headless 3D engine) for cloud CAD/GLB jobs
+RUN python -c "import tarfile, urllib.request; url='https://github.com/wrong-nebula/sculta/releases/download/v0.4.7/sculta-linux-x86_64-musl.tar.gz'; urllib.request.urlretrieve(url, '/tmp/sculta.tar.gz'); tarfile.open('/tmp/sculta.tar.gz', 'r:gz').extractall('/usr/local/bin')" \
+    && chmod +x /usr/local/bin/sculta \
+    && rm -f /tmp/sculta.tar.gz
+
 COPY brains ./brains
 COPY ice_cloud ./ice_cloud
 
