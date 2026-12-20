@@ -330,6 +330,190 @@ bev.width = 0.05
 bev.segments = 2
 """,
     },
+    {
+        "prompt": "Create a cyberpunk neon city street with wet asphalt, 8 tall buildings, pink and cyan neon signs, and streetlamps",
+        "code": """import bpy
+
+def make_mat(name, color, roughness=0.5, metallic=0.0, emission=None, em_strength=0.0):
+    m = bpy.data.materials.new(name)
+    m.use_nodes = True
+    bsdf = m.node_tree.nodes.get("Principled BSDF")
+    bsdf.inputs["Base Color"].default_value = (*color, 1.0)
+    bsdf.inputs["Roughness"].default_value = roughness
+    bsdf.inputs["Metallic"].default_value = metallic
+    if emission and "Emission Color" in bsdf.inputs:
+        bsdf.inputs["Emission Color"].default_value = (*emission, 1.0)
+        bsdf.inputs["Emission Strength"].default_value = em_strength
+    return m
+
+m_road = make_mat("WetAsphalt", (0.04, 0.04, 0.06), roughness=0.14, metallic=0.2)
+m_bldg = make_mat("DarkConcrete", (0.12, 0.13, 0.18), roughness=0.72)
+m_pink = make_mat("NeonPink", (1.0, 0.15, 0.65), roughness=0.2, emission=(1.0, 0.15, 0.65), em_strength=8.0)
+m_cyan = make_mat("NeonCyan", (0.1, 0.85, 1.0), roughness=0.2, emission=(0.1, 0.85, 1.0), em_strength=8.0)
+
+bpy.ops.mesh.primitive_plane_add(size=1.0, location=(0, 0, 0))
+road = bpy.context.active_object
+road.scale = (14.0, 50.0, 1.0)
+road.data.materials.append(m_road)
+
+for i in range(4):
+    y = -18.0 + i * 12.0
+    for side in (-1, 1):
+        h = 14.0 + (i % 3) * 6.0
+        bpy.ops.mesh.primitive_cube_add(size=1.0, location=(side * 10.5, y, h * 0.5))
+        b = bpy.context.active_object
+        b.scale = (6.5, 8.5, h)
+        b.data.materials.append(m_bldg)
+
+        bpy.ops.mesh.primitive_cube_add(size=1.0, location=(side * 7.1, y, 5.5 + (i % 2) * 3.0))
+        sign = bpy.context.active_object
+        sign.scale = (0.25, 3.2, 1.4)
+        sign.data.materials.append(m_pink if (i + (1 if side > 0 else 0)) % 2 == 0 else m_cyan)
+""",
+    },
+    {
+        "prompt": "Create a floating sky island game level with 3 islands, wooden bridges, pine trees, and glowing purple crystals",
+        "code": """import bpy
+import math
+
+def mat(name, col, rough=0.7, emit=None, strg=0.0):
+    m = bpy.data.materials.new(name)
+    m.use_nodes = True
+    b = m.node_tree.nodes.get("Principled BSDF")
+    b.inputs["Base Color"].default_value = (*col, 1.0)
+    b.inputs["Roughness"].default_value = rough
+    if emit and "Emission Color" in b.inputs:
+        b.inputs["Emission Color"].default_value = (*emit, 1.0)
+        b.inputs["Emission Strength"].default_value = strg
+    return m
+
+m_grass = mat("IslandGrass", (0.18, 0.58, 0.24), 0.85)
+m_rock = mat("IslandRock", (0.34, 0.28, 0.24), 0.9)
+m_crys = mat("PurpleCrystal", (0.68, 0.22, 1.0), 0.15, (0.68, 0.22, 1.0), 5.0)
+m_pine = mat("PineTeal", (0.08, 0.42, 0.34), 0.78)
+
+islands = [(0, 0, 8.0, 9.0), (16, 6, 11.5, 5.5), (-15, -5, 10.0, 5.0)]
+for idx, (x, y, z, r) in enumerate(islands):
+    bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=r, depth=1.8, location=(x, y, z))
+    top = bpy.context.active_object
+    top.data.materials.append(m_grass)
+    bpy.ops.mesh.primitive_cone_add(vertices=12, radius1=r * 0.95, depth=r * 1.1, location=(x, y, z - r * 0.6))
+    bot = bpy.context.active_object
+    bot.rotation_euler = (math.pi, 0, 0)
+    bot.data.materials.append(m_rock)
+    bpy.ops.mesh.primitive_cone_add(vertices=6, radius1=0.65, depth=2.8, location=(x + 1.5, y + 1.0, z + 2.1))
+    cr = bpy.context.active_object
+    cr.data.materials.append(m_crys)
+    bpy.ops.mesh.primitive_cone_add(vertices=10, radius1=1.4, depth=4.0, location=(x - 1.8, y - 1.2, z + 2.9))
+    tr = bpy.context.active_object
+    tr.data.materials.append(m_pine)
+""",
+    },
+    {
+        "prompt": "Set up an anime cel-shaded toon material with crisp dark rim outline on a stylized hero sphere",
+        "code": """import bpy
+
+bpy.ops.mesh.primitive_uv_sphere_add(segments=32, ring_count=16, radius=1.5, location=(0, 0, 1.5))
+hero = bpy.context.active_object
+hero.name = "AnimeHero"
+bpy.ops.object.shade_smooth()
+
+mat = bpy.data.materials.new("AnimeToonMat")
+mat.use_nodes = True
+nodes = mat.node_tree.nodes
+links = mat.node_tree.links
+nodes.clear()
+out = nodes.new("ShaderNodeOutputMaterial")
+s2r = nodes.new("ShaderNodeShaderToRGB")
+diff = nodes.new("ShaderNodeBsdfDiffuse")
+ramp = nodes.new("ShaderNodeValToRGB")
+ramp.color_ramp.interpolation = "CONSTANT"
+ramp.color_ramp.elements[0].position = 0.0
+ramp.color_ramp.elements[0].color = (0.14, 0.24, 0.48, 1.0)
+ramp.color_ramp.elements[1].position = 0.45
+ramp.color_ramp.elements[1].color = (0.38, 0.72, 1.0, 1.0)
+links.new(diff.outputs["BSDF"], s2r.inputs["Shader"])
+links.new(s2r.outputs["Color"], ramp.inputs["Fac"])
+links.new(ramp.outputs["Color"], out.inputs["Surface"])
+hero.data.materials.append(mat)
+""",
+    },
+    {
+        "prompt": "Create a camera follow-path orbit animation around a glowing crystal pedestal over 120 frames",
+        "code": """import bpy
+import math
+
+scene = bpy.context.scene
+scene.frame_start = 1
+scene.frame_end = 120
+
+bpy.ops.mesh.primitive_cone_add(vertices=6, radius1=0.8, depth=2.6, location=(0, 0, 2.0))
+crystal = bpy.context.active_object
+crystal.name = "CrystalTarget"
+
+bpy.ops.curve.primitive_bezier_circle_add(radius=8.0, location=(0, 0, 3.2))
+orbit = bpy.context.active_object
+orbit.name = "CameraOrbitPath"
+
+bpy.ops.object.camera_add(location=(0, 0, 0))
+cam = bpy.context.active_object
+cam.name = "OrbitCam"
+scene.camera = cam
+
+fp = cam.constraints.new("FOLLOW_PATH")
+fp.target = orbit
+fp.use_curve_follow = False
+fp.offset_factor = 0.0
+fp.keyframe_insert("offset_factor", frame=1)
+fp.offset_factor = 1.0
+fp.keyframe_insert("offset_factor", frame=120)
+
+trk = cam.constraints.new("TRACK_TO")
+trk.target = crystal
+trk.track_axis = "TRACK_NEGATIVE_Z"
+trk.up_axis = "UP_Y"
+""",
+    },
+    {
+        "prompt": "Build an anatomically proportioned heroic 8-head human mannequin using exact metric ratios",
+        "code": """import bpy
+
+H = 1.80
+head_h = H / 8.0
+foot_h = H * 0.045
+shin = H * 0.225
+thigh = H * 0.245
+pelvis = H * 0.065
+neck = H * 0.045
+torso = H - (foot_h + shin + thigh + pelvis + neck + head_h)
+sh_w = head_h * 2.35
+hip_w = head_h * 1.5
+
+def cyl(name, loc, r1, r2, depth):
+    bpy.ops.mesh.primitive_cone_add(vertices=16, radius1=r1, radius2=r2, depth=depth, location=loc)
+    obj = bpy.context.active_object
+    obj.name = name
+    return obj
+
+z_knee = foot_h + shin
+z_hip = z_knee + thigh
+z_spine = z_hip + pelvis
+z_neck = z_spine + torso
+z_head = z_neck + neck
+
+cyl("Pelvis", (0, 0, z_hip + pelvis * 0.5), head_h * 0.55, head_h * 0.62, pelvis)
+cyl("Torso", (0, 0, z_spine + torso * 0.5), head_h * 0.52, head_h * 0.85, torso)
+cyl("Neck", (0, 0, z_neck + neck * 0.5), head_h * 0.25, head_h * 0.22, neck)
+bpy.ops.mesh.primitive_uv_sphere_add(segments=16, ring_count=12, radius=head_h * 0.48, location=(0, 0, z_head + head_h * 0.5))
+bpy.context.active_object.name = "Head"
+
+for sx in (-1, 1):
+    cyl(f"Thigh_{sx}", (sx * hip_w * 0.5, 0, z_knee + thigh * 0.5), head_h * 0.22, head_h * 0.30, thigh)
+    cyl(f"Shin_{sx}", (sx * hip_w * 0.5, 0, foot_h + shin * 0.5), head_h * 0.15, head_h * 0.21, shin)
+    cyl(f"UpperArm_{sx}", (sx * sh_w * 0.5, 0, z_neck - H * 0.093), head_h * 0.16, head_h * 0.20, H * 0.186)
+    cyl(f"ForeArm_{sx}", (sx * sh_w * 0.5, 0, z_neck - H * 0.259), head_h * 0.12, head_h * 0.15, H * 0.146)
+""",
+    },
 ]
 
 

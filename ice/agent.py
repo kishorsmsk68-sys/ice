@@ -1163,45 +1163,16 @@ class Agent:
 
 
     def _try_cloud_offload(self, command: str) -> bool:
-        """Optionally offload eligible goals to ICE Cloud 2.0 when enabled via env."""
-        import os
+        from ice.task_router import try_cloud_offload
+        return try_cloud_offload(self, command)
 
-        if os.environ.get("ICE_CLOUD_OFFLOAD_ENABLED", "").strip().lower() not in ("1", "true", "yes"):
-            return False
-        bridge = getattr(self, "cloud_bridge", None)
-        if bridge is None or not bridge.enabled:
-            return False
-        allowed_raw = os.environ.get("ICE_CLOUD_OFFLOAD_BRAINS", "research,system").strip().lower()
-        allowed_brains = {b.strip() for b in allowed_raw.split(",") if b.strip()}
-
-        # Dry-run route first so we only submit if the routed brain is in allowed_brains
-        routed = bridge.maybe_offload(command, auto_submit=False)
-        if not routed or not routed.get("decision"):
-            return False
-        decision = routed["decision"]
-        brain_id = str(decision.get("brain_id", ""))
-        if decision.get("needs_clarification"):
-            return False
-        if "*" not in allowed_brains and "all" not in allowed_brains and brain_id not in allowed_brains:
-            return False
-
-        submitted = bridge.maybe_offload(command, auto_submit=True)
-        if not submitted or not submitted.get("job"):
-            return False
-        job = submitted["job"]
-        job_id = job.get("job_id", "unknown")
-        status_str = job.get("status", "QUEUED")
-        if status_str == "WAITING":
-            msg = f"ICE Cloud queued {brain_id} job {job_id} — awaiting your approval."
-        else:
-            msg = f"Offloaded to ICE Cloud ({brain_id}, job {job_id})."
-        logger.info(f"[CloudBridge] {msg}")
-        self._ui.emit("chat", msg)
-        self._ui.emit("done", True)
-        return True
+    def _try_studio_pipeline(self, command: str) -> bool:
+        from ice.task_router import try_studio_pipeline
+        return try_studio_pipeline(self, command)
 
     def _execute_task(self, command: str) -> bool:
-        if self._try_cloud_offload(command):
+        from ice.task_router import dispatch_pre_kernel
+        if dispatch_pre_kernel(self, command):
             return True
         if getattr(self, "executive", None) is not None:
             return self._execute_task_kernel(command)

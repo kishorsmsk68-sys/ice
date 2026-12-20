@@ -33,3 +33,13 @@ When asked **"what are my previous ideas?"**, read this file first.
 - **Added:** 2026-12-07
 - **Status:** Planned / Partial (`ICE_Qwen_Colab_Trainer.ipynb`)
 - **Goal:** Automatically collect successful/corrected trajectories (redacted JSONL) when local `ice-qwen` falls short, and fine-tune adapters on free Colab/Kaggle T4 GPUs.
+
+---
+
+## 4. AI Anime Movie Director & Visual Critic (Production Engine)
+- **Added:** 2026-12-20
+- **Status:** Built (`ice/director_engine.py`, `ice/threejs_studio.py`, `ice/anatomy_canon.py`, `ice/meta_prompts.py`)
+- **Goal:** Give ICE's own brain reusable, production-style capability to plan multi-shot anime/3D shorts (`shots.json`), enforce measured human anatomy canons & architectural PBR ratios, self-critique rendered frames (grounding, scale, exposure, contrast), and switch between PBR and Anime Toon cel-shading.
+- **Next Upgrade Ideas:**
+  - Integrate DWPose / Depth-Anything on Colab T4 for reference pose extraction.
+  - Connect Piper/Kokoro TTS + FFmpeg to stitch `shots.json` camera captures into final `.mp4` videos.

@@ -70,6 +70,31 @@ def run_sculta_pipe(
     }
 
 
+def run_sculta_pipe_cached(
+    pipe_code: str,
+    cache_dir: str | Path,
+    *,
+    timeout_s: float = 30.0,
+) -> Dict[str, Any]:
+    """Export .glb using SHA-256 cache key so identical Sculta parts reuse in 0 ms."""
+    import hashlib
+
+    key = hashlib.sha256(f"sculta:{pipe_code.strip()}".encode("utf-8")).hexdigest()[:16]
+    name = f"sculta_{key}"
+    cached_glb = Path(cache_dir) / f"{name}.glb"
+    if cached_glb.exists():
+        return {
+            "ok": True,
+            "cached": True,
+            "cache_key": key,
+            "glb_path": str(cached_glb),
+        }
+    res = run_sculta_pipe(pipe_code, cache_dir, name=name, timeout_s=timeout_s)
+    res["cached"] = False
+    res["cache_key"] = key
+    return res
+
+
 def blender_import_glb_snippet(glb_path: str, asset_name: str = "ScultaAsset") -> str:
     """Return clean Blender 4.x/5.x Python code to import a Sculta .glb asset."""
     norm = str(glb_path).replace("\\", "/")

@@ -92,16 +92,25 @@ class CloudWorker:
     def _handle_blender_execute(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         sculta_pipe = str(payload.get("sculta_pipe") or "").strip()
         if sculta_pipe:
+            import base64
+            import hashlib
             import tempfile
+            from pathlib import Path as _Path
             from ice_cloud.sculta_bridge import blender_import_glb_snippet, run_sculta_pipe
 
             out_dir = payload.get("out_dir") or tempfile.mkdtemp(prefix="ice_sculta_")
             res = run_sculta_pipe(sculta_pipe, out_dir=out_dir, name=str(payload.get("asset_name") or "sculta_asset"))
             if not res.get("ok"):
                 raise ValueError(f"Sculta export failed: {res.get('error')}")
+            glb_file = _Path(res["glb_path"])
+            glb_bytes = glb_file.read_bytes()
+            sha256_hex = hashlib.sha256(glb_bytes).hexdigest()
             return {
                 "mode": "sculta_glb",
-                "glb_path": res["glb_path"],
+                "glb_path": str(glb_file),
+                "size_bytes": len(glb_bytes),
+                "sha256": sha256_hex,
+                "glb_base64": base64.b64encode(glb_bytes).decode("ascii") if len(glb_bytes) <= 524_288 else None,
                 "blender_import_code": blender_import_glb_snippet(res["glb_path"]),
             }
         script_code = str(payload.get("script_code") or "").strip()
