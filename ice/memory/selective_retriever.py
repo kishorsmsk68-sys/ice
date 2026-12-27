@@ -168,52 +168,76 @@ class SelectiveChatRetriever:
         if not rows:
             return []
 
-        # Compute document frequency across candidate pool for lightweight IDF weighting
-        doc_tokens: List[set[str]] = [set(_tokenize(r["text"] + " " + r["topic"])) for r in rows]
-        n_docs = len(rows)
-        df: Dict[str, int] = {}
-        for tok_set in doc_tokens:
-            for tok in q_tokens & tok_set:
-                df[tok] = df.get(tok, 0) + 1
+        # Fast multi-threaded Rust path via `ice_core` (PyO3 + rayon) when built
+        try:
+            import ice_core
 
-        max_q_weight = sum(math.log((n_docs + 1.0) / (df.get(t, 0) + 1.0)) + 1.0 for t in q_tokens) or 1.0
-
-        scored: List[MemoryHit] = []
-        for r, tok_set in zip(rows, doc_tokens):
-            overlap_tokens = q_tokens & tok_set
-            is_pinned = bool(r["pinned"])
-            topic_match = bool(target_topic and r["topic"] == target_topic)
-
-            if q_tokens:
-                overlap_w = sum(math.log((n_docs + 1.0) / (df.get(t, 0) + 1.0)) + 1.0 for t in overlap_tokens)
-                lexical = overlap_w / max_q_weight
-                # Drop completely unrelated unpinned turns to keep context clean
-                if lexical == 0.0 and not (is_pinned and topic_match):
-                    continue
-            else:
-                lexical = 0.0
-
-            age_s = max(0.0, ref_now - float(r["ts"]))
-            recency = math.exp(-decay_lambda * age_s)
-            importance_norm = min(float(r["importance"]) / 5.0, 1.0)
-            topic_bonus = 1.0 if topic_match else 0.0
-            pin_bonus = 0.30 if is_pinned else 0.0
-
-            score = (0.55 * lexical) + (0.25 * recency) + (0.15 * importance_norm) + (0.05 * topic_bonus) + pin_bonus
-            scored.append(
+            row_map = {int(r["id"]): r for r in rows}
+            rust_in = [
+                (int(r["id"]), str(r["text"]), str(r["topic"]), float(r["importance"]), bool(r["pinned"]), float(r["ts"]))
+                for r in rows
+            ]
+            rust_scores = ice_core.score_memory_turns(query, rust_in, target_topic, float(half_life_days), ref_now)
+            scored: List[MemoryHit] = [
                 MemoryHit(
-                    id=int(r["id"]),
-                    role=str(r["role"]),
-                    text=str(r["text"]),
-                    topic=str(r["topic"]),
-                    ts=float(r["ts"]),
-                    importance=float(r["importance"]),
-                    pinned=is_pinned,
-                    score=round(score, 4),
+                    id=rid,
+                    role=str(row_map[rid]["role"]),
+                    text=str(row_map[rid]["text"]),
+                    topic=str(row_map[rid]["topic"]),
+                    ts=float(row_map[rid]["ts"]),
+                    importance=float(row_map[rid]["importance"]),
+                    pinned=bool(row_map[rid]["pinned"]),
+                    score=rscore,
                 )
-            )
+                for rid, rscore in rust_scores
+            ]
+        except ImportError:
+            # Compute document frequency across candidate pool for lightweight IDF weighting
+            doc_tokens: List[set[str]] = [set(_tokenize(r["text"] + " " + r["topic"])) for r in rows]
+            n_docs = len(rows)
+            df: Dict[str, int] = {}
+            for tok_set in doc_tokens:
+                for tok in q_tokens & tok_set:
+                    df[tok] = df.get(tok, 0) + 1
 
-        scored.sort(key=lambda h: (h.score, h.ts), reverse=True)
+            max_q_weight = sum(math.log((n_docs + 1.0) / (df.get(t, 0) + 1.0)) + 1.0 for t in q_tokens) or 1.0
+
+            scored = []
+            for r, tok_set in zip(rows, doc_tokens):
+                overlap_tokens = q_tokens & tok_set
+                is_pinned = bool(r["pinned"])
+                topic_match = bool(target_topic and r["topic"] == target_topic)
+
+                if q_tokens:
+                    overlap_w = sum(math.log((n_docs + 1.0) / (df.get(t, 0) + 1.0)) + 1.0 for t in overlap_tokens)
+                    lexical = overlap_w / max_q_weight
+                    # Drop completely unrelated unpinned turns to keep context clean
+                    if lexical == 0.0 and not (is_pinned and topic_match):
+                        continue
+                else:
+                    lexical = 0.0
+
+                age_s = max(0.0, ref_now - float(r["ts"]))
+                recency = math.exp(-decay_lambda * age_s)
+                importance_norm = min(float(r["importance"]) / 5.0, 1.0)
+                topic_bonus = 1.0 if topic_match else 0.0
+                pin_bonus = 0.30 if is_pinned else 0.0
+
+                score = (0.55 * lexical) + (0.25 * recency) + (0.15 * importance_norm) + (0.05 * topic_bonus) + pin_bonus
+                scored.append(
+                    MemoryHit(
+                        id=int(r["id"]),
+                        role=str(r["role"]),
+                        text=str(r["text"]),
+                        topic=str(r["topic"]),
+                        ts=float(r["ts"]),
+                        importance=float(r["importance"]),
+                        pinned=is_pinned,
+                        score=round(score, 4),
+                    )
+                )
+
+            scored.sort(key=lambda h: (h.score, h.ts), reverse=True)
 
         # Deduplicate exact/normalized texts and enforce strict top_k + max_chars budget
         selected: List[MemoryHit] = []

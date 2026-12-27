@@ -1,0 +1,17 @@
+[package]
+name = "ice_core"
+version = "0.1.0"
+edition = "2021"
+description = "High-performance multi-threaded Rust core for ICE (PyO3 + rayon)"
+
+[lib]
+name = "ice_core"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.24", features = ["extension-module"] }
+rayon = "1.10"
+sha2 = "0.10"
+regex = "1.11"
+crossbeam-channel = "0.5"
+rstar = "0.12"

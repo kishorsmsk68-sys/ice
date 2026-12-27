@@ -253,13 +253,41 @@ def _open_browser_new_tab() -> bool:
         return False
 
 
+# ── URL deduplication guard (prevents double-open) ───────────────────────────
+_last_opened_url: str = ""
+_last_opened_ts: float = 0.0
+_URL_DEDUP_WINDOW_S: float = 1.5
+
+
 def _open_url_in_browser(url: str) -> bool:
-    """Open a specific URL in the default browser."""
+    """Open a specific URL in the default browser reliably.
+    
+    Uses OS startfile first for guaranteed foreground activation on Windows 11,
+    with a 1.5s dedup guard to prevent rapid multi-triggering.
+    """
     import webbrowser
+    global _last_opened_url, _last_opened_ts
+
+    if not url.startswith(("http://", "https://")):
+        url = "https://" + url
+
+    now = time.time()
+    if url == _last_opened_url and (now - _last_opened_ts) < _URL_DEDUP_WINDOW_S:
+        logger.info(f"[Shortcuts] ⏭️ Skipping rapid duplicate open within 1.5s: {url}")
+        return True
+
+    _last_opened_url = url
+    _last_opened_ts = now
+
+    logger.info(f"[Shortcuts] 🌐 Opening URL: {url}")
     try:
-        webbrowser.open(url)
-        import time
-        time.sleep(2.5)
+        os.startfile(url)
+        return True
+    except Exception:
+        pass
+
+    try:
+        webbrowser.open(url, new=2)
         return True
     except Exception as e:
         logger.error(f"[Shortcuts] _open_url_in_browser({url}) failed: {e}")
@@ -395,6 +423,32 @@ def _take_full_screenshot() -> bool:
         return False
 
 
+def _describe_screen() -> bool:
+    """Capture current screen, analyze via Vision model, and speak back the description."""
+    try:
+        from ice.capture import grab
+        from ice.reason import _call_vision
+        from ice.speak import say
+        from ice.ui_server import get_ui
+        
+        logger.info("[Shortcuts] 👁️ Capturing screen for description...")
+        img = grab()
+        prompt = (
+            "You are a refined personal butler. Describe in 2-3 concise, natural sentences "
+            "what is currently visible on the screen. Focus on the main active window, document, or webpage."
+        )
+        desc = _call_vision(img, prompt)
+        if desc:
+            logger.info(f"[Shortcuts] Vision description: {desc}")
+            get_ui().emit("thought", desc)
+            say(desc)
+            return True
+        return False
+    except Exception as e:
+        logger.error(f"[Shortcuts] _describe_screen failed: {e}")
+        return False
+
+
 # ── Shortcut map: pattern → (action_fn, description) ────────────────────────
 # Each entry maps a regex to a callable that performs the action.
 
@@ -467,8 +521,11 @@ _SHORTCUT_MAP: list[tuple[str, callable, str]] = [
     (r"open.{0,20}(new tab|tab).{0,20}(chrome|edge|browser)",
      lambda: _open_browser_new_tab(),    "Open new tab in browser"),
      
-    (r"open.{0,20}(youtube|you tube|u tube|u2)",
+    (r"^open\s+(?:the\s+)?(?:youtube|you tube|u tube|u2)$",
      lambda: _open_url_in_browser("https://www.youtube.com"), "Open YouTube"),
+
+    (r"(?:what\s+(?:do\s+you\s+see|is\s+on\s+(?:the|my)\s+screen)|describe\s+(?:the\s+)?screen|read\s+(?:the\s+)?screen)",
+     _describe_screen, "Describe Screen (Vision Fast-Path)"),
 ]
 
 
@@ -541,8 +598,8 @@ def _try_onnx_shortcut(command: str) -> bool:
         
     import subprocess
     actions = {
-        0: (lambda: subprocess.Popen(["start", "chrome"], shell=True), "Open Chrome"),
-        1: (lambda: subprocess.Popen(["start", "https://www.youtube.com"], shell=True), "Open YouTube"),
+        0: (lambda: _open_url_in_browser("https://www.google.com"), "Open Browser"),
+        1: (lambda: _open_url_in_browser("https://www.youtube.com"), "Open YouTube"),
         2: (lambda: _combo(VK_LALT, VK_F4), "Close Window"),
         3: (_minimize_active_window, "Minimize Window"),
         4: (lambda: _combo(VK_LCTRL, VK_C), "Copy"),

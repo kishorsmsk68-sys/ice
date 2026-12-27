@@ -379,10 +379,15 @@ def critique_scene_manifest(
                 from PIL import Image, ImageFilter, ImageStat
 
                 gray = Image.open(img_path).convert("L")
-                stat = ImageStat.Stat(gray)
-                mean_luma = float(stat.mean[0])
-                contrast_std = float(stat.stddev[0])
-                edge_mean = float(ImageStat.Stat(gray.filter(ImageFilter.FIND_EDGES)).mean[0])
+                try:
+                    import ice_core
+                    w, h = gray.size
+                    mean_luma, contrast_std, edge_mean = ice_core.frame_luma_contrast_edges(gray.tobytes(), w, h)
+                except ImportError:
+                    stat = ImageStat.Stat(gray)
+                    mean_luma = float(stat.mean[0])
+                    contrast_std = float(stat.stddev[0])
+                    edge_mean = float(ImageStat.Stat(gray.filter(ImageFilter.FIND_EDGES)).mean[0])
                 metrics["frame_mean_luma"] = round(mean_luma, 2)
                 metrics["frame_contrast_std"] = round(contrast_std, 2)
                 metrics["frame_edge_density"] = round(edge_mean, 2)

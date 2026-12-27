@@ -59,6 +59,11 @@ class StudioRoute(BaseModel):
 
 def compute_cache_key(tool: str, spec: str) -> str:
     """Deterministic SHA-256 short key for zero-cost Asset Bus caching."""
+    try:
+        import ice_core
+        return ice_core.compute_cache_key(tool, spec)
+    except ImportError:
+        pass
     digest = hashlib.sha256(f"{tool}:{spec.strip()}".encode("utf-8")).hexdigest()
     return digest[:16]
 

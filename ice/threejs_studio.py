@@ -1,6 +1,7 @@
-"""Phase 2: Lightweight Three.js WebGL Studio with procedural PBR textures,
-sky-dome sunset shader, InstancedMesh architecture & gardens, collision-aware placement,
-Anime Toon / PBR toggle, ?capture=1 clean framing, and .glb stand-in swapping.
+"""Phase 2: Lightweight Three.js WebGL Studio featuring smooth curved geometry
+(LatheGeometry, ExtrudeGeometry Bezier arches/wings, CatmullRomCurve3/TubeGeometry
+water arcs & trunks, smooth displaced hills + mountain ring), procedural PBR textures,
+UnrealBloomPass glow, Anime Toon / PBR toggle, and .glb stand-in swapping.
 """
 
 from __future__ import annotations
@@ -41,7 +42,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 <body>
   <div id="hud">
     <h1>ICE 3D Studio · __TITLE__</h1>
-    <p>Drag to orbit · Scroll to zoom · PBR + Anime Toon</p>
+    <p>Drag to orbit · Scroll to zoom · Smooth Curves + Bloom</p>
     <div id="controls">
       <button id="toggleOrbit">Pause Orbit</button>
       <button id="toggleLight" class="sec">Sunset / Day</button>
@@ -65,6 +66,9 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
     import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
     import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+    import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+    import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+    import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 
     const params = new URLSearchParams(location.search);
     if (params.get('capture') === '1') {
@@ -75,7 +79,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     const ANATOMY = __ANATOMY_JSON__;
     const bp = MANIFEST.blueprint;
 
-    // ── Procedural Canvas PBR Textures (~5ms, zero extra files) ─────────
+    // ── Procedural Canvas PBR Textures ──────────────────────────────────
     function makeCanvasTex(size, drawFn, repeatX = 1, repeatY = 1, isColor = true) {
       const c = document.createElement('canvas');
       c.width = c.height = size;
@@ -95,111 +99,86 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         ctx.fillStyle = `rgba(120,100,80,${Math.random() * 0.08})`;
         ctx.fillRect(Math.random() * s, Math.random() * s, 3, 3);
       }
-      ctx.fillStyle = '#8b857c';
+      ctx.fillStyle = '#7e7870';
       ctx.fillRect(0, s * 0.78, s, s * 0.22);
-      ctx.fillStyle = '#4f3524';
+      ctx.fillStyle = '#4a3222';
       ctx.fillRect(0, 0, s, 14);
       ctx.fillRect(0, s * 0.48, s, 12);
       ctx.fillRect(0, s * 0.76, s, 12);
       ctx.fillRect(0, 0, 14, s * 0.78);
       ctx.fillRect(s - 14, 0, 14, s * 0.78);
       ctx.fillRect(s * 0.5 - 6, 0, 12, s * 0.78);
-      ctx.strokeStyle = '#4f3524';
+      ctx.strokeStyle = '#4a3222';
       ctx.lineWidth = 10;
       ctx.beginPath();
       ctx.moveTo(10, s * 0.48); ctx.lineTo(s * 0.5, 10);
       ctx.moveTo(s - 10, s * 0.48); ctx.lineTo(s * 0.5, 10);
       ctx.stroke();
-    }, 1, 1);
-
-    const wallBump = makeCanvasTex(256, (ctx, s) => {
-      ctx.fillStyle = '#808080';
-      ctx.fillRect(0, 0, s, s);
-      ctx.fillStyle = '#c8c8c8';
-      ctx.fillRect(0, 0, s, 14);
-      ctx.fillRect(0, s * 0.48, s, 12);
-      ctx.fillRect(0, s * 0.76, s, s * 0.24);
-      ctx.fillRect(0, 0, 14, s);
-      ctx.fillRect(s - 14, 0, 14, s);
-    }, 1, 1, false);
+    });
 
     const roofTex = makeCanvasTex(256, (ctx, s) => {
-      ctx.fillStyle = bp.theme === 'cyberpunk_street' ? '#17385c' : '#a83c2a';
+      ctx.fillStyle = '#9e3828';
       ctx.fillRect(0, 0, s, s);
-      const rows = 10, cols = 8;
-      const rh = s / rows, cw = s / cols;
-      for (let r = 0; r < rows; r++) {
-        for (let c = 0; c < cols; c++) {
-          const ox = (r % 2) * (cw * 0.5);
-          const shade = (Math.random() - 0.5) * 26;
-          ctx.fillStyle = bp.theme === 'cyberpunk_street'
-            ? `rgb(${22 + shade},${62 + shade},${108 + shade})`
-            : `rgb(${168 + shade},${60 + shade * 0.5},${42 + shade * 0.4})`;
-          ctx.fillRect((c * cw + ox) % s, r * rh, cw - 2, rh - 2);
+      for (let r = 0; r < 10; r++) {
+        for (let c = 0; c < 8; c++) {
+          const ox = (r % 2) * (s / 16);
+          const sh = (Math.random() - 0.5) * 26;
+          ctx.fillStyle = `rgb(${158 + sh},${56 + sh * 0.5},${40 + sh * 0.4})`;
+          ctx.beginPath();
+          ctx.arc((c * (s / 8) + ox) % s + s / 16, r * (s / 10) + s / 20, s / 15, 0, Math.PI, false);
+          ctx.fill();
         }
       }
     }, 2, 2);
 
-    const roofBump = makeCanvasTex(256, (ctx, s) => {
-      ctx.fillStyle = '#555';
-      ctx.fillRect(0, 0, s, s);
-      for (let r = 0; r < 10; r++) {
-        ctx.fillStyle = '#d0d0d0';
-        ctx.fillRect(0, r * (s / 10), s, (s / 10) - 4);
-      }
-    }, 2, 2, false);
-
     const stoneTex = makeCanvasTex(256, (ctx, s) => {
-      ctx.fillStyle = '#b9b4ab';
+      ctx.fillStyle = '#b4afa5';
       ctx.fillRect(0, 0, s, s);
-      const rows = 8, cols = 4;
-      for (let r = 0; r < rows; r++) {
-        for (let c = 0; c < cols; c++) {
-          const v = 172 + (Math.random() - 0.5) * 28;
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 4; c++) {
+          const v = 166 + (Math.random() - 0.5) * 28;
           ctx.fillStyle = `rgb(${v},${v - 4},${v - 10})`;
-          const x = ((c * (s / cols)) + (r % 2) * (s / cols / 2)) % s;
-          ctx.fillRect(x, r * (s / rows), s / cols - 3, s / rows - 3);
+          const x = ((c * (s / 4)) + (r % 2) * (s / 8)) % s;
+          ctx.fillRect(x, r * (s / 8), s / 4 - 3, s / 8 - 3);
         }
       }
     }, 6, 6);
 
     const grassTex = makeCanvasTex(256, (ctx, s) => {
-      ctx.fillStyle = bp.theme === 'cyberpunk_street' ? '#1c202c' : '#316130';
+      ctx.fillStyle = '#2d5c2d';
       ctx.fillRect(0, 0, s, s);
-      for (let i = 0; i < 2400; i++) {
-        ctx.fillStyle = bp.theme === 'cyberpunk_street'
-          ? `rgba(56,189,248,${Math.random() * 0.04})`
-          : `rgba(${34 + Math.random() * 44},${82 + Math.random() * 52},30,0.38)`;
+      for (let i = 0; i < 2600; i++) {
+        ctx.fillStyle = `rgba(${34 + Math.random() * 44},${82 + Math.random() * 52},30,0.38)`;
         ctx.fillRect(Math.random() * s, Math.random() * s, 4, 4);
       }
-    }, 8, 8);
+    }, 10, 10);
 
     const waterBump = makeCanvasTex(256, (ctx, s) => {
       ctx.fillStyle = '#7f7f7f';
       ctx.fillRect(0, 0, s, s);
       for (let y = 0; y < s; y += 8) {
-        ctx.strokeStyle = `rgba(255,255,255,${0.2 + Math.random() * 0.3})`;
+        ctx.strokeStyle = `rgba(255,255,255,${0.22 + Math.random() * 0.3})`;
         ctx.lineWidth = 3;
         ctx.beginPath();
         ctx.moveTo(0, y);
         ctx.bezierCurveTo(s * 0.33, y + 6, s * 0.66, y - 6, s, y);
         ctx.stroke();
       }
-    }, 6, 6, false);
+    }, 8, 8, false);
 
-    // ── Scene, Renderer, Tone Mapping & Sky Dome With Sun Glow ──────────
+    // ── Scene, Renderer, Sky Dome, Bloom Post-Processing ────────────────
     const scene = new THREE.Scene();
     const palettes = {
-      sunset: { top: 0x101c3a, mid: 0x4b3f6b, horizon: 0xf4a261, fog: 0x624d66, sun: 0xffbe7b, sunInt: 3.1, hemi: 0xffc89a, hemiInt: 0.42 },
+      sunset: { top: 0x0e1836, mid: 0x453563, horizon: 0xf09c5c, fog: 0x5d4662, sun: 0xffbe7b, sunInt: 3.0, hemi: 0xffc89a, hemiInt: 0.44 },
       day: { top: 0x1d4ed8, mid: 0x60a5fa, horizon: 0xdbeafe, fog: 0xbde0fe, sun: 0xfff8eb, sunInt: 2.6, hemi: 0xbae6fd, hemiInt: 0.58 },
       night: { top: 0x050814, mid: 0x0f1a36, horizon: 0x1e3a5f, fog: 0x0f1830, sun: 0x8ab4f8, sunInt: 1.2, hemi: 0x475569, hemiInt: 0.32 },
       cyberpunk: { top: 0x0a031a, mid: 0x2d0b4e, horizon: 0xff2fa8, fog: 0x1e0e3a, sun: 0x38bdf8, sunInt: 2.2, hemi: 0xf472b6, hemiInt: 0.40 }
     };
     const pal = palettes[bp.lighting] || palettes.sunset;
-    scene.fog = new THREE.FogExp2(pal.fog, 0.0044);
+    scene.fog = new THREE.FogExp2(pal.fog, 0.0040);
 
-    const camera = new THREE.PerspectiveCamera(46, innerWidth / innerHeight, 0.5, 450);
-    camera.position.set(58, 34, 64);
+    const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.5, 500);
+    camera.position.set(54, 30, 62);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setSize(innerWidth, innerHeight);
@@ -207,21 +186,27 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.06;
+    renderer.toneMappingExposure = 1.05;
     document.body.appendChild(renderer.domElement);
+
+    const composer = new EffectComposer(renderer);
+    composer.addPass(new RenderPass(scene, camera));
+    const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.38, 0.55, 0.78);
+    composer.addPass(bloomPass);
 
     const pmrem = new THREE.PMREMGenerator(renderer);
     scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    scene.environmentIntensity = 0.55;
+    scene.environmentIntensity = 0.50;
 
-    const sunDir = new THREE.Vector3(60, 32, -80).normalize();
+    // Sky dome with warm sunset horizon glow + sun disc + soft cloud bands
+    const sunDir = new THREE.Vector3(60, 26, -82).normalize();
     const skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       uniforms: {
         topColor: { value: new THREE.Color(pal.top) },
         midColor: { value: new THREE.Color(pal.mid) },
         horizonColor: { value: new THREE.Color(pal.horizon) },
-        sunColor: { value: new THREE.Color(0xfff1cc) },
+        sunColor: { value: new THREE.Color(0xffe8b8) },
         sunDir: { value: sunDir }
       },
       vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
@@ -231,27 +216,29 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           float h = clamp(vDir.y, 0.0, 1.0);
           vec3 col = mix(horizonColor, midColor, smoothstep(0.0, 0.28, h));
           col = mix(col, topColor, smoothstep(0.24, 0.90, h));
+          float clouds = smoothstep(0.45, 0.85, sin(vDir.x * 11.0 + vDir.z * 7.0) * sin(vDir.z * 9.0 - vDir.y * 12.0));
+          col = mix(col, mix(horizonColor, vec3(1.0, 0.9, 0.85), 0.5), clouds * 0.20 * smoothstep(0.02, 0.22, h) * (1.0 - smoothstep(0.3, 0.65, h)));
           float s = max(dot(vDir, normalize(sunDir)), 0.0);
-          col += sunColor * pow(s, 18.0) * 0.45;
-          col += vec3(1.0, 0.96, 0.85) * smoothstep(0.996, 0.9992, s) * 1.4;
+          col += sunColor * pow(s, 14.0) * 0.5;
+          col += vec3(1.0, 0.97, 0.88) * smoothstep(0.996, 0.9992, s) * 1.6;
           gl_FragColor = vec4(col, 1.0);
         }`
     });
-    scene.add(new THREE.Mesh(new THREE.SphereGeometry(280, 28, 18), skyMat));
+    scene.add(new THREE.Mesh(new THREE.SphereGeometry(320, 32, 20), skyMat));
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.target.set(0, 6, 0);
 
-    const hemi = new THREE.HemisphereLight(pal.hemi, 0x2a3b20, pal.hemiInt);
+    const hemi = new THREE.HemisphereLight(pal.hemi, 0x26381e, pal.hemiInt);
     scene.add(hemi);
 
     const sun = new THREE.DirectionalLight(pal.sun, pal.sunInt);
-    sun.position.set(60, 44, 38);
+    sun.position.set(58, 42, 34);
     sun.castShadow = true;
     sun.shadow.mapSize.set(1024, 1024);
-    sun.shadow.camera.left = -75; sun.shadow.camera.right = 75;
-    sun.shadow.camera.top = 75; sun.shadow.camera.bottom = -75;
+    sun.shadow.camera.left = -78; sun.shadow.camera.right = 78;
+    sun.shadow.camera.top = 78; sun.shadow.camera.bottom = -78;
     sun.shadow.bias = -0.0005;
     scene.add(sun);
 
@@ -277,127 +264,215 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       return m;
     };
 
-    const mGrass = new THREE.MeshStandardMaterial({ map: grassTex, roughness: 0.94, bumpMap: grassTex, bumpScale: 0.12 });
+    const mGrass = new THREE.MeshStandardMaterial({ map: grassTex, roughness: 0.94, bumpMap: grassTex, bumpScale: 0.14 });
     const mStone = new THREE.MeshStandardMaterial({ map: stoneTex, roughness: 0.78, bumpMap: stoneTex, bumpScale: 0.14 });
     const mWater = new THREE.MeshStandardMaterial({
-      color: 0x15659b, metalness: 0.62, roughness: 0.14,
+      color: 0x15659b, metalness: 0.65, roughness: 0.12,
       bumpMap: waterBump, bumpScale: 0.18, transparent: true, opacity: 0.92
     });
-    const mGold = new THREE.MeshStandardMaterial({ color: 0xf4c44e, metalness: 0.9, roughness: 0.22 });
-    const mWall = new THREE.MeshStandardMaterial({ map: wallTex, bumpMap: wallBump, bumpScale: 0.16, roughness: 0.82 });
-    const mRoof = new THREE.MeshStandardMaterial({ map: roofTex, bumpMap: roofBump, bumpScale: 0.18, roughness: 0.64 });
-    const mSlateRoof = new THREE.MeshStandardMaterial({ color: 0x264e78, bumpMap: roofBump, bumpScale: 0.16, roughness: 0.55, metalness: 0.15 });
-    const mWindow = new THREE.MeshStandardMaterial({ color: 0xffd782, emissive: 0xffa62b, emissiveIntensity: 2.2, roughness: 0.15 });
-    const mCyan = new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0ea5e9, emissiveIntensity: 1.9, roughness: 0.1 });
+    const mGold = new THREE.MeshStandardMaterial({ color: 0xf4c44e, metalness: 0.88, roughness: 0.22 });
+    const mWall = new THREE.MeshStandardMaterial({ map: wallTex, roughness: 0.82 });
+    const mRoof = new THREE.MeshStandardMaterial({ map: roofTex, roughness: 0.62 });
+    const mSlateRoof = new THREE.MeshStandardMaterial({ color: 0x244c78, roughness: 0.52, metalness: 0.18 });
+    const mWindow = new THREE.MeshStandardMaterial({ color: 0xffe096, emissive: 0xffa62b, emissiveIntensity: 2.8, roughness: 0.15 });
+    const mCyan = new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0ea5e9, emissiveIntensity: 2.6, roughness: 0.1 });
+    const mWaterArc = new THREE.MeshStandardMaterial({ color: 0xbae6fd, emissive: 0x38bdf8, emissiveIntensity: 1.2, transparent: true, opacity: 0.78, roughness: 0.08 });
     const mTrunk = new THREE.MeshStandardMaterial({ color: 0x54351e, roughness: 0.92 });
-    const mLeaf = new THREE.MeshStandardMaterial({ color: 0x256930, roughness: 0.82 });
-    const mFlower = new THREE.MeshStandardMaterial({ color: 0xe64d7a, roughness: 0.55 });
+    const mLeaf = new THREE.MeshStandardMaterial({ color: 0x256930, roughness: 0.80 });
+    const mFlower = new THREE.MeshStandardMaterial({ color: 0xe85a88, roughness: 0.52 });
+    const mMountain = new THREE.MeshStandardMaterial({ color: 0x353c52, roughness: 0.95 });
 
-    // 1. Lake, Terrain, Plaza & Cobblestone Ring Road + Front Avenue
+    // 1. Smoothly Curved Displaced Island Terrain (no flat cylinder disc!) + Lake + Mountain Ring
     if (bp.lake) {
-      add(new THREE.CylinderGeometry(bp.terrain_radius + 32, bp.terrain_radius + 32, 1.0, 48), mWater, 0, -1.2, 0);
+      add(new THREE.CylinderGeometry(bp.terrain_radius + 110, bp.terrain_radius + 110, 1.0, 56), mWater, 0, -1.2, 0);
     }
-    add(new THREE.CylinderGeometry(bp.terrain_radius, bp.terrain_radius + 3.5, 2.8, 48), mGrass, 0, -1.4, 0);
-    add(new THREE.CylinderGeometry(15.5, 16.5, 0.45, 36), mStone, 0, 0.22, 0);
-    // Cobblestone ring road separating plaza & houses
-    const ringRoad = add(new THREE.RingGeometry(18.5, 21.8, 48), mStone, 0, 0.06, 0, -Math.PI / 2, 0, 0);
+    const islGeo = new THREE.PlaneGeometry(bp.terrain_radius * 2.15, bp.terrain_radius * 2.15, 56, 56);
+    islGeo.rotateX(-Math.PI / 2);
+    const ipos = islGeo.attributes.position;
+    for (let i = 0; i < ipos.count; i++) {
+      const x = ipos.getX(i), z = ipos.getZ(i);
+      const dist = Math.hypot(x, z);
+      const edgeT = Math.max(0, Math.min(1, (dist - (bp.terrain_radius - 9)) / 11));
+      const slopeDown = -edgeT * edgeT * 4.5;
+      const gentleRoll = dist > 18 && dist < bp.terrain_radius - 4
+        ? (Math.sin(x * 0.08) * Math.cos(z * 0.08) * 0.55)
+        : 0;
+      const cathedralHill = bp.cathedral ? Math.exp(-((x * x) / 360 + ((z + 34) * (z + 34)) / 240)) * 2.2 : 0;
+      ipos.setY(i, slopeDown + gentleRoll + cathedralHill);
+    }
+    islGeo.computeVertexNormals();
+    const islandMesh = add(islGeo, mGrass, 0, 0, 0);
+    islandMesh.castShadow = false;
+
+    // Smooth distant rolling mountain ring across the lake
+    const mtnGeo = new THREE.LatheGeometry([
+      new THREE.Vector2(115, -3),
+      new THREE.Vector2(128, 12),
+      new THREE.Vector2(142, 26),
+      new THREE.Vector2(165, 6),
+      new THREE.Vector2(180, -4),
+    ], 48);
+    const mtnPos = mtnGeo.attributes.position;
+    for (let i = 0; i < mtnPos.count; i++) {
+      const x = mtnPos.getX(i), y = mtnPos.getY(i), z = mtnPos.getZ(i);
+      if (y > 0) {
+        const a = Math.atan2(z, x);
+        mtnPos.setY(i, y * (0.55 + 0.45 * Math.abs(Math.sin(a * 5.0 + 0.4) * Math.cos(a * 3.0))));
+      }
+    }
+    mtnGeo.computeVertexNormals();
+    add(mtnGeo, mMountain, 0, 0, 0);
+
+    // Plaza, ring road & curved front avenue
+    add(new THREE.CylinderGeometry(15.2, 16.4, 0.42, 48), mStone, 0, 0.21, 0);
+    const ringRoad = add(new THREE.RingGeometry(18.5, 21.8, 56), mStone, 0, 0.08, 0, -Math.PI / 2, 0, 0);
     ringRoad.castShadow = false;
-    // Front avenue road from plaza through archway
-    const avenue = add(new THREE.PlaneGeometry(7.2, 46), mStone, 0, 0.07, 36, -Math.PI / 2, 0, 0);
+    const avenue = add(new THREE.PlaneGeometry(7.2, 48), mStone, 0, 0.09, 38, -Math.PI / 2, 0, 0);
     avenue.castShadow = false;
 
-    // 2. Pedestal & Fountain (procedural stand-in hidden when winged_statue.glb loads)
+    // 2. Curved Lathe Fountain Basin + Animated Water Arcs + Curved Winged Angel Statue
     if (bp.central_statue) {
-      add(new THREE.CylinderGeometry(5.6, 6.4, 0.9, 28), mStone, 0, 0.45, 0);
-      add(new THREE.CylinderGeometry(3.4, 4.0, 1.4, 24), mStone, 0, 1.6, 0);
-      add(new THREE.TorusGeometry(6.8, 0.55, 10, 36), mStone, 0, 0.75, 0, Math.PI / 2, 0, 0);
-      add(new THREE.CylinderGeometry(6.4, 6.4, 0.26, 32), mWater, 0, 0.60, 0);
+      const basinProfile = [
+        new THREE.Vector2(0.0, 0.0),
+        new THREE.Vector2(6.8, 0.0),
+        new THREE.Vector2(7.0, 0.6),
+        new THREE.Vector2(6.4, 1.05),
+        new THREE.Vector2(5.9, 1.05),
+        new THREE.Vector2(5.7, 0.55),
+        new THREE.Vector2(3.9, 0.55),
+        new THREE.Vector2(3.5, 1.7),
+        new THREE.Vector2(3.9, 2.1),
+        new THREE.Vector2(3.1, 2.35),
+        new THREE.Vector2(0.0, 2.35),
+      ];
+      add(new THREE.LatheGeometry(basinProfile, 40), mStone, 0, 0.15, 0);
+      add(new THREE.CylinderGeometry(5.85, 5.85, 0.22, 36), mWater, 0, 0.85, 0);
 
+      // Curved water fountain arcs via CatmullRomCurve3 + TubeGeometry
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2;
+        const curve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(Math.cos(a) * 3.1, 2.15, Math.sin(a) * 3.1),
+          new THREE.Vector3(Math.cos(a) * 4.4, 3.0, Math.sin(a) * 4.4),
+          new THREE.Vector3(Math.cos(a) * 5.2, 0.9, Math.sin(a) * 5.2),
+        ]);
+        add(new THREE.TubeGeometry(curve, 16, 0.09, 8, false), mWaterArc, 0, 0, 0);
+      }
+
+      // Smooth curved winged human statue (Lathe draped robe/torso + Extrude Bezier wings)
       const fig = new THREE.Group();
-      fig.name = "AnatomicalWingedStatue";
-      fig.position.set(0, 2.3, 0);
+      fig.name = "CurvedWingedStatue";
+      fig.position.set(0, 2.35, 0);
       root.add(fig);
       standIns['central_statue'] = fig;
 
-      const j = ANATOMY.joints;
-      const figAdd = (geo, mat, x, y, z, rx = 0, ry = 0, rz = 0, sx = 1, sy = 1, sz = 1) => {
-        const m = new THREE.Mesh(geo, mat);
-        m.position.set(x, y, z);
-        m.rotation.set(rx, ry, rz);
-        m.scale.set(sx, sy, sz);
-        m.castShadow = m.receiveShadow = true;
-        fig.add(m);
-        meshCount++;
-        return m;
-      };
-      const limbBetween = (p1, p2, rTop, rBot, mat) => {
-        const a = new THREE.Vector3(...p1), b = new THREE.Vector3(...p2);
-        const dir = new THREE.Vector3().subVectors(b, a);
-        const len = dir.length();
-        const mid = new THREE.Vector3().addVectors(a, b).multiplyScalar(0.5);
-        const mesh = new THREE.Mesh(new THREE.CylinderGeometry(rTop, rBot, len, 12), mat);
-        mesh.position.copy(mid);
-        mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
-        mesh.castShadow = mesh.receiveShadow = true;
-        fig.add(mesh);
-        meshCount++;
-        return mesh;
-      };
+      const bodyProfile = [
+        new THREE.Vector2(0.0, 0.0),
+        new THREE.Vector2(2.35, 0.0),
+        new THREE.Vector2(1.85, 2.6),
+        new THREE.Vector2(1.30, 5.2),
+        new THREE.Vector2(1.05, 6.8), // waist
+        new THREE.Vector2(1.55, 8.6), // chest/ribcage
+        new THREE.Vector2(1.65, 9.6), // shoulders
+        new THREE.Vector2(0.55, 10.0), // neck base
+        new THREE.Vector2(0.46, 10.6), // neck top
+      ];
+      const bodyMesh = new THREE.Mesh(new THREE.LatheGeometry(bodyProfile, 32), mGold);
+      bodyMesh.castShadow = bodyMesh.receiveShadow = true;
+      fig.add(bodyMesh);
+      meshCount++;
 
-      const s = ANATOMY.head_height;
-      figAdd(new THREE.SphereGeometry(s * 0.68, 14, 12), mGold, 0, j.pelvis[1], 0, 0, 0, 0, 1.15, 0.72, 0.78);
-      figAdd(new THREE.CylinderGeometry(s * 0.88, s * 0.54, ANATOMY.torso_height * 0.65, 16), mGold,
-             0, j.spine[1] + ANATOMY.torso_height * 0.58, 0, 0, 0, 0, 1.08, 1.0, 0.68);
-      figAdd(new THREE.CylinderGeometry(s * 0.54, s * 0.66, ANATOMY.torso_height * 0.42, 16), mGold,
-             0, j.spine[1] + ANATOMY.torso_height * 0.2, 0, 0, 0, 0, 1.0, 1.0, 0.7);
-      limbBetween(j.neck, j.head, s * 0.24, s * 0.28, mGold);
-      figAdd(new THREE.SphereGeometry(s * 0.48, 16, 14), mGold, 0, j.head[1] + s * 0.52, 0, 0, 0, 0, 0.86, 1.06, 0.94);
-      figAdd(new THREE.TorusGeometry(s * 0.58, s * 0.07, 8, 20), mCyan, 0, j.head[1] + s * 0.95, 0, Math.PI / 2, 0, 0);
-      for (const side of ['l', 'r']) {
-        const sx = side === 'l' ? 1 : -1;
-        for (let f = 0; f < 5; f++) {
-          const span = s * (3.4 - f * 0.45);
-          figAdd(new THREE.BoxGeometry(span, s * 0.40, s * 0.14), mGold,
-                 sx * (s * 1.1 + span * 0.34), j.chest[1] + s * (1.2 - f * 0.52), -s * (0.72 + f * 0.16),
-                 -0.12, sx * -0.34, sx * (0.62 - f * 0.14));
-        }
-      }
-      figAdd(new THREE.SphereGeometry(s * 0.58, 18, 16), mCyan, 0, j.chest[1] + s * 0.25, s * 1.9);
-    }
+      // Sculpted smooth head + halo
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.86, 24, 20), mGold);
+      head.scale.set(0.85, 1.06, 0.95);
+      head.position.set(0, 11.45, 0);
+      head.castShadow = true;
+      fig.add(head);
+      const halo = new THREE.Mesh(new THREE.TorusGeometry(1.15, 0.1, 10, 32), mCyan);
+      halo.position.set(0, 11.9, -0.35);
+      fig.add(halo);
+      const orb = new THREE.Mesh(new THREE.SphereGeometry(0.75, 20, 16), mCyan);
+      orb.position.set(0, 8.9, 2.25);
+      fig.add(orb);
+      meshCount += 3;
 
-    // 3. Cathedral Keep (North Hill behind Statue)
-    if (bp.cathedral) {
-      add(new THREE.BoxGeometry(16, 12, 11), mStone, 0, 6, -34);
-      add(new THREE.ConeGeometry(10.2, 7.6, 4), mSlateRoof, 0, 15.6, -34, 0, Math.PI / 4, 0);
+      // Curved Bezier wing shape (ExtrudeGeometry with bevel)
+      const wingShape = new THREE.Shape();
+      wingShape.moveTo(0, 0);
+      wingShape.quadraticCurveTo(2.8, 3.6, 6.8, 2.8);
+      wingShape.quadraticCurveTo(5.6, 1.4, 4.8, 0.8);
+      wingShape.quadraticCurveTo(5.8, -0.2, 4.1, -0.6);
+      wingShape.quadraticCurveTo(4.7, -1.6, 2.6, -1.7);
+      wingShape.quadraticCurveTo(1.2, -1.9, 0, -0.8);
+      wingShape.closePath();
+      const wingGeo = new THREE.ExtrudeGeometry(wingShape, {
+        depth: 0.24, bevelEnabled: true, bevelThickness: 0.08, bevelSize: 0.08, bevelSegments: 3
+      });
       for (const side of [-1, 1]) {
-        add(new THREE.CylinderGeometry(2.5, 2.8, 22, 12), mStone, side * 9.5, 11, -34);
-        add(new THREE.ConeGeometry(3.1, 7.5, 12), mSlateRoof, side * 9.5, 25.5, -34);
+        const w = new THREE.Mesh(wingGeo, mGold);
+        w.position.set(side * 0.9, 8.9, -0.8);
+        w.scale.set(side, 1, 1);
+        w.rotation.y = side * -0.38;
+        w.castShadow = true;
+        fig.add(w);
+        meshCount++;
       }
-      add(new THREE.CylinderGeometry(2.4, 2.4, 0.3, 20), mCyan, 0, 8.5, -28.4, Math.PI / 2, 0, 0);
     }
 
-    // 4. Landscaped Gardens (Instanced trunks, canopies, flowers -> 3 draw calls!)
+    // 3. Curved Gothic Cathedral Keep (Curved pointed spire domes + arched entrance)
+    if (bp.cathedral) {
+      const catZ = -34;
+      add(new THREE.BoxGeometry(16, 12, 11), mStone, 0, 8.0, catZ);
+      const spireProfile = [
+        new THREE.Vector2(0.0, 10.5),
+        new THREE.Vector2(0.5, 7.6),
+        new THREE.Vector2(1.4, 4.4),
+        new THREE.Vector2(2.7, 1.5),
+        new THREE.Vector2(3.3, 0.0),
+      ];
+      const mainSpireGeo = new THREE.LatheGeometry(spireProfile, 24);
+      add(mainSpireGeo, mSlateRoof, 0, 13.8, catZ, 0, 0, 0, 2.6, 0.9, 2.0);
+      for (const side of [-1, 1]) {
+        add(new THREE.CylinderGeometry(2.4, 2.8, 22, 24), mStone, side * 9.5, 13.0, catZ);
+        add(mainSpireGeo, mSlateRoof, side * 9.5, 23.6, catZ, 0, 0, 0, 1.0, 1.0, 1.0);
+      }
+      // Curved rose window & glowing Gothic pointed door arch
+      add(new THREE.CylinderGeometry(2.4, 2.4, 0.35, 32), mCyan, 0, 10.6, catZ + 5.5, Math.PI / 2, 0, 0);
+      const doorShape = new THREE.Shape();
+      doorShape.moveTo(-1.8, 0);
+      doorShape.lineTo(-1.8, 2.8);
+      doorShape.quadraticCurveTo(-1.8, 4.8, 0, 5.4);
+      doorShape.quadraticCurveTo(1.8, 4.8, 1.8, 2.8);
+      doorShape.lineTo(1.8, 0);
+      doorShape.closePath();
+      add(new THREE.ExtrudeGeometry(doorShape, { depth: 0.4, bevelEnabled: true, bevelThickness: 0.08, bevelSize: 0.08, bevelSegments: 2 }), mWindow, 0, 2.0, catZ + 5.5);
+    }
+
+    // 4. Landscaped Gardens with Smooth Rounded Clustered Canopies (InstancedMesh)
     const gardenCenters = [[-13, -13], [13, -13], [-13, 13], [13, 13]].slice(0, Math.max(0, bp.gardens));
     if (gardenCenters.length > 0) {
       const treesPerGarden = 6;
       const totalTrees = gardenCenters.length * treesPerGarden;
-      const trunkInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.22, 0.32, 2.4, 8), mTrunk, totalTrees);
-      const leafInst = new THREE.InstancedMesh(new THREE.ConeGeometry(1.55, 3.8, 9), mLeaf, totalTrees);
-      const flowerInst = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(0.42, 0), mFlower, totalTrees);
+      const trunkInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.18, 0.32, 2.4, 10), mTrunk, totalTrees);
+      const leafInst = new THREE.InstancedMesh(new THREE.SphereGeometry(1.45, 16, 12), mLeaf, totalTrees * 2);
+      const flowerInst = new THREE.InstancedMesh(new THREE.SphereGeometry(0.42, 10, 8), mFlower, totalTrees);
       trunkInst.castShadow = leafInst.castShadow = true;
       leafInst.receiveShadow = true;
       const d = new THREE.Object3D();
-      let ti = 0;
+      let ti = 0, li = 0;
       for (const [gx, gz] of gardenCenters) {
-        add(new THREE.CylinderGeometry(4.2, 4.4, 0.22, 18), mGrass, gx, 0.11, gz);
+        add(new THREE.CylinderGeometry(4.2, 4.5, 0.25, 28), mGrass, gx, 0.12, gz);
         for (let i = 0; i < treesPerGarden; i++) {
           const a = (i / treesPerGarden) * Math.PI * 2;
           const tx = gx + Math.cos(a) * 2.8, tz = gz + Math.sin(a) * 2.8;
           d.position.set(tx, 1.2, tz); d.rotation.set(0, a, 0); d.scale.set(1, 1, 1); d.updateMatrix();
           trunkInst.setMatrixAt(ti, d.matrix);
-          d.position.set(tx, 3.6, tz); d.updateMatrix();
-          leafInst.setMatrixAt(ti, d.matrix);
-          d.position.set(gx + Math.cos(a + 0.5) * 1.5, 0.45, gz + Math.sin(a + 0.5) * 1.5); d.updateMatrix();
+          // Clustered smooth double canopy
+          d.position.set(tx, 3.1, tz); d.scale.set(1.05, 0.9, 1.05); d.updateMatrix();
+          leafInst.setMatrixAt(li++, d.matrix);
+          d.position.set(tx + 0.55, 3.7, tz - 0.3); d.scale.set(0.75, 0.7, 0.75); d.updateMatrix();
+          leafInst.setMatrixAt(li++, d.matrix);
+          d.position.set(gx + Math.cos(a + 0.5) * 1.5, 0.42, gz + Math.sin(a + 0.5) * 1.5); d.scale.set(1, 0.85, 1); d.updateMatrix();
           flowerInst.setMatrixAt(ti, d.matrix);
           ti++;
         }
@@ -406,13 +481,10 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       meshCount += 3;
     }
 
-    // 5. Collision-Aware House Placer — guarantees EXACTLY bp.houses (e.g. 52/52)
+    // 5. Collision-Aware House Placer (exact bp.houses count) with Curved Flared Roofs!
     const keepOut = (x, z) => {
-      // Cathedral footprint
       if (bp.cathedral && Math.abs(x) < 14.5 && z < -20.5 && z > -46.0) return true;
-      // Front avenue corridor (road + plaza arch)
       if (Math.abs(x) < 6.8 && z > 12.0) return true;
-      // Any manifest .glb asset footprint
       for (const asset of (MANIFEST.assets || [])) {
         if (asset.id === 'central_statue') continue;
         const ax = (asset.pos && asset.pos[0]) || 0;
@@ -441,34 +513,44 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     }
     const built = housePlacements.length;
     if (built > 0) {
+      // Smooth curved pagoda/cottage roof via LatheGeometry (bottom->top so normals face outward!)
+      const curvedRoofGeo = new THREE.LatheGeometry([
+        new THREE.Vector2(1.02, 0.0),
+        new THREE.Vector2(0.88, 0.12),
+        new THREE.Vector2(0.56, 0.36),
+        new THREE.Vector2(0.24, 0.68),
+        new THREE.Vector2(0.0, 0.96),
+      ], 4);
+      curvedRoofGeo.computeVertexNormals();
       const wallInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), mWall, built);
-      const roofInst = new THREE.InstancedMesh(new THREE.ConeGeometry(0.92, 0.85, 4), mRoof, built);
-      const chimInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.42, 1.4, 0.42), mStone, built);
+      const roofInst = new THREE.InstancedMesh(curvedRoofGeo, new THREE.MeshStandardMaterial({ map: roofTex, roughness: 0.62, side: THREE.DoubleSide }), built);
+      const chimInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.22, 0.28, 1.4, 8), mStone, built);
       const winInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), mWindow, built);
       wallInst.castShadow = wallInst.receiveShadow = true;
       roofInst.castShadow = roofInst.receiveShadow = true;
       chimInst.castShadow = true;
       const dummy = new THREE.Object3D();
       housePlacements.forEach((p, idx) => {
-        dummy.position.set(p.hx, p.h * 0.5, p.hz);
+        const yBase = Math.sin(p.hx * 0.08) * Math.cos(p.hz * 0.08) * 0.4;
+        dummy.position.set(p.hx, yBase + p.h * 0.5, p.hz);
         dummy.rotation.set(0, -p.a, 0);
         dummy.scale.set(p.w, p.h, p.dep);
         dummy.updateMatrix();
         wallInst.setMatrixAt(idx, dummy.matrix);
 
-        dummy.position.set(p.hx, p.h + 1.22, p.hz);
+        dummy.position.set(p.hx, yBase + p.h - 0.05, p.hz);
         dummy.rotation.set(0, -p.a + Math.PI / 4, 0);
-        dummy.scale.set(p.w * 1.18, 2.9, p.dep * 1.18);
+        dummy.scale.set(p.w * 0.92, 3.0, p.dep * 0.92);
         dummy.updateMatrix();
         roofInst.setMatrixAt(idx, dummy.matrix);
 
-        dummy.position.set(p.hx + Math.cos(p.a + 0.5) * 0.85, p.h + 1.85, p.hz + Math.sin(p.a + 0.5) * 0.85);
+        dummy.position.set(p.hx + Math.cos(p.a + 0.5) * 0.85, yBase + p.h + 1.65, p.hz + Math.sin(p.a + 0.5) * 0.85);
         dummy.rotation.set(0, -p.a, 0);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
         chimInst.setMatrixAt(idx, dummy.matrix);
 
-        dummy.position.set(p.hx + Math.cos(p.a) * -(p.w * 0.52), p.h * 0.56, p.hz + Math.sin(p.a) * -(p.w * 0.52));
+        dummy.position.set(p.hx + Math.cos(p.a) * -(p.w * 0.52), yBase + p.h * 0.56, p.hz + Math.sin(p.a) * -(p.w * 0.52));
         dummy.rotation.set(0, -p.a, 0);
         dummy.scale.set(0.12, 0.72, 0.72);
         dummy.updateMatrix();
@@ -478,10 +560,13 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       meshCount += 4;
     }
 
-    // 6. Load external .glb hero/CAD assets — hide procedural stand-in on success (no double statue!)
+    // 6. Load external .glb hero/CAD assets — hide procedural stand-in & play Mixamo/VRoid animations
     const loader = new GLTFLoader();
+    const mixers = [];
     let loadedGlb = 0;
+    const skipCylinderStatue = params.get('curved') === '1';
     for (const asset of (MANIFEST.assets || [])) {
+      if (skipCylinderStatue && asset.id === 'central_statue') continue;
       loader.load(asset.path, (gltf) => {
         const obj = gltf.scene;
         obj.name = asset.id;
@@ -493,6 +578,11 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           if (c.isMesh) { c.castShadow = true; c.receiveShadow = true; }
         });
         root.add(obj);
+        if (gltf.animations && gltf.animations.length > 0) {
+          const mixer = new THREE.AnimationMixer(obj);
+          mixer.clipAction(gltf.animations[0]).play();
+          mixers.push(mixer);
+        }
         if (standIns[asset.id]) {
           standIns[asset.id].visible = false;
         }
@@ -559,7 +649,9 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     const clock = new THREE.Clock();
     function animate() {
       requestAnimationFrame(animate);
-      const t = clock.getElapsedTime();
+      const delta = clock.getDelta();
+      const t = clock.elapsedTime;
+      for (const mx of mixers) mx.update(delta);
       waterBump.offset.x = t * 0.02;
       waterBump.offset.y = t * 0.015;
       if (autoOrbit && params.get('capture') !== '1') {
@@ -568,13 +660,14 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         camera.position.y = 32 + Math.sin(t * 0.3) * 4;
       }
       controls.update();
-      renderer.render(scene, camera);
+      composer.render();
     }
     animate();
     addEventListener('resize', () => {
       camera.aspect = innerWidth / innerHeight;
       camera.updateProjectionMatrix();
       renderer.setSize(innerWidth, innerHeight);
+      composer.setSize(innerWidth, innerHeight);
     });
   </script>
 </body>

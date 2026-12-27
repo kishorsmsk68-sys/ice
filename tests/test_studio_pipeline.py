@@ -113,11 +113,12 @@ def test_threejs_studio_and_godot_export_share_manifest(tmp_path):
 
 
 def test_image_to_3d_colab_notebook_is_valid_json():
-    nb_path = Path(r"D:\ice\ICE_ImageTo3D_Colab.ipynb")
-    assert nb_path.exists()
-    nb = json.loads(nb_path.read_text(encoding="utf-8"))
-    assert nb["nbformat"] == 4
-    assert len(nb["cells"]) >= 4
+    for fname in ("ICE_ImageTo3D_Colab.ipynb", "ICE_Hunyuan3D_Colab.ipynb"):
+        nb_path = Path(r"D:\ice") / fname
+        assert nb_path.exists(), fname
+        nb = json.loads(nb_path.read_text(encoding="utf-8"))
+        assert nb["nbformat"] == 4
+        assert len(nb["cells"]) >= 4
 
 
 def test_agent_try_studio_pipeline_routing_and_toggle(monkeypatch, tmp_path):
@@ -162,8 +163,11 @@ def test_human_anatomy_canon_proportions_and_instanced_threejs(tmp_path):
     html = web["html"].read_text(encoding="utf-8")
     assert "THREE.InstancedMesh" in html
     assert "shadow.mapSize.set(1024, 1024)" in html
-    assert "AnatomicalWingedStatue" in html
-    assert "limbBetween" in html
+    assert "CurvedWingedStatue" in html
+    assert "LatheGeometry" in html
+    assert "ExtrudeGeometry" in html
+    assert "UnrealBloomPass" in html
+    assert "AnimationMixer" in html
 
 
 def test_meta_prompt_embeds_exact_anatomy_and_pbr_specs():
