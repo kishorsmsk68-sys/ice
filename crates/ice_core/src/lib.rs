@@ -286,6 +286,218 @@ fn frame_luma_contrast_edges(gray: &[u8], width: usize, height: usize) -> (f64, 
     )
 }
 
+/// Split a multi-target voice/text command into atomic sub-commands.
+/// Example: "open youtube, gemini, chatgpt and calculator and notepad"
+///       -> ["open youtube", "open gemini", "open chatgpt", "open calculator", "open notepad"]
+#[pyfunction]
+fn split_multi_command(text: &str) -> Vec<String> {
+    let cleaned = text.trim();
+    if cleaned.is_empty() {
+        return Vec::new();
+    }
+    let sep_re = Regex::new(r"(?i)\s*(?:,\s*(?:and\s+|then\s+)?|\s+and\s+|\s+then\s+|\s+also\s+|\s*&\s*)\s*")
+        .expect("valid sep regex");
+    let raw_parts: Vec<String> = sep_re
+        .split(cleaned)
+        .map(|s| s.trim().trim_matches('.').trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if raw_parts.len() <= 1 {
+        return raw_parts;
+    }
+
+    let leading_verbs = ["open", "close", "launch", "start", "minimize", "maximize", "delete", "create", "remove"];
+    let first_lower = raw_parts[0].to_lowercase();
+    let active_verb = leading_verbs
+        .iter()
+        .find(|v| first_lower.starts_with(&format!("{} ", v)))
+        .copied();
+
+    let mut out = Vec::with_capacity(raw_parts.len());
+    for (idx, part) in raw_parts.iter().enumerate() {
+        if idx == 0 {
+            out.push(part.clone());
+            continue;
+        }
+        let pl = part.to_lowercase();
+        let has_verb = leading_verbs.iter().any(|v| pl.starts_with(&format!("{} ", v)));
+        if !has_verb {
+            if let Some(v) = active_verb {
+                // Avoid duplicating filler words like "also open"
+                out.push(format!("{} {}", v, part));
+                continue;
+            }
+        }
+        out.push(part.clone());
+    }
+    out
+}
+
+/// Fast Google AI Edge Gallery-style progressive-disclosure SKILL.md matcher.
+/// `skills`: Vec<(name, description)>. Returns top matching skill names descending.
+#[pyfunction]
+#[pyo3(signature = (prompt, skills, top_k=2))]
+fn match_skills(prompt: &str, skills: Vec<(String, String)>, top_k: usize) -> Vec<String> {
+    if skills.is_empty() || top_k == 0 {
+        return Vec::new();
+    }
+    let p_tokens = tokenize(prompt);
+    if p_tokens.is_empty() {
+        return Vec::new();
+    }
+    let mut scored: Vec<(String, usize)> = skills
+        .par_iter()
+        .filter_map(|(name, desc)| {
+            let s_tokens = tokenize(&format!("{} {}", name.replace('-', " "), desc));
+            let name_tokens = tokenize(&name.replace('-', " "));
+            let desc_hits = p_tokens.intersection(&s_tokens).count();
+            let name_hits = p_tokens.intersection(&name_tokens).count();
+            let total = desc_hits + (name_hits * 2);
+            if total > 0 {
+                Some((name.clone(), total))
+            } else {
+                None
+            }
+        })
+        .collect();
+    scored.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    scored.into_iter().take(top_k).map(|(n, _)| n).collect()
+}
+
+fn is_protected_system_path(path: &std::path::Path) -> bool {
+    let norm = path.to_string_lossy().replace('/', "\\").to_lowercase();
+    let trimmed = norm.trim_end_matches('\\');
+    if trimmed.len() <= 3 && trimmed.ends_with(':') {
+        return true; // drive root like C:
+    }
+    let blocked = [
+        "c:\\windows",
+        "c:\\program files",
+        "c:\\program files (x86)",
+        "c:\\system volume information",
+        "c:\\users\\acer\\.ssh",
+    ];
+    blocked.iter().any(|b| trimmed == *b || trimmed.starts_with(&format!("{}\\", b)))
+}
+
+#[pyfunction]
+#[pyo3(signature = (dir_path, limit=100))]
+fn fs_list_dir(dir_path: &str, limit: usize) -> PyResult<Vec<(String, bool, u64)>> {
+    let entries = std::fs::read_dir(dir_path)
+        .map_err(|e| pyo3::exceptions::PyOSError::new_err(e.to_string()))?;
+    let mut out = Vec::new();
+    for entry in entries.flatten().take(limit) {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let meta = entry.metadata();
+        let (is_dir, size) = match meta {
+            Ok(m) => (m.is_dir(), if m.is_dir() { 0 } else { m.len() }),
+            Err(_) => (false, 0),
+        };
+        out.push((name, is_dir, size));
+    }
+    out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
+    Ok(out)
+}
+
+#[pyfunction]
+#[pyo3(signature = (root_path, query, max_results=25))]
+fn fs_find_files(root_path: &str, query: &str, max_results: usize) -> Vec<String> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() || max_results == 0 {
+        return Vec::new();
+    }
+    let mut results = Vec::new();
+    let mut stack = vec![std::path::PathBuf::from(root_path)];
+    while let Some(dir) = stack.pop() {
+        if results.len() >= max_results {
+            break;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let fname = entry.file_name().to_string_lossy().to_lowercase();
+            if fname.contains(&q) {
+                results.push(p.to_string_lossy().to_string());
+                if results.len() >= max_results {
+                    break;
+                }
+            }
+            if p.is_dir() && fname != ".git" && fname != "node_modules" && fname != "target" {
+                stack.push(p);
+            }
+        }
+    }
+    results
+}
+
+#[pyfunction]
+fn fs_create_dir(dir_path: &str) -> PyResult<bool> {
+    let p = std::path::Path::new(dir_path);
+    if is_protected_system_path(p) {
+        return Ok(false);
+    }
+    std::fs::create_dir_all(p)
+        .map_err(|e| pyo3::exceptions::PyOSError::new_err(e.to_string()))?;
+    Ok(true)
+}
+
+#[pyfunction]
+#[pyo3(signature = (file_path, content=""))]
+fn fs_create_file(file_path: &str, content: &str) -> PyResult<bool> {
+    let p = std::path::Path::new(file_path);
+    if is_protected_system_path(p) {
+        return Ok(false);
+    }
+    if let Some(parent) = p.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
+    std::fs::write(p, content)
+        .map_err(|e| pyo3::exceptions::PyOSError::new_err(e.to_string()))?;
+    Ok(true)
+}
+
+#[pyfunction]
+fn fs_rename_or_move(src: &str, dst: &str) -> PyResult<bool> {
+    let ps = std::path::Path::new(src);
+    let pd = std::path::Path::new(dst);
+    if is_protected_system_path(ps) || is_protected_system_path(pd) {
+        return Ok(false);
+    }
+    std::fs::rename(ps, pd)
+        .map_err(|e| pyo3::exceptions::PyOSError::new_err(e.to_string()))?;
+    Ok(true)
+}
+
+/// Freefall/Skydive-style safety-gated delete:
+/// blocks system paths and requires `confirm_delete=True`.
+#[pyfunction]
+#[pyo3(signature = (target_path, confirm_delete=false))]
+fn fs_safe_delete(target_path: &str, confirm_delete: bool) -> (bool, String) {
+    let p = std::path::Path::new(target_path);
+    if is_protected_system_path(p) {
+        return (false, format!("BLOCKED: protected system path '{}'", target_path));
+    }
+    if !p.exists() {
+        return (false, format!("Path not found: '{}'", target_path));
+    }
+    if !confirm_delete {
+        return (false, format!("CONFIRM_REQUIRED: delete '{}'", target_path));
+    }
+    let res = if p.is_dir() {
+        std::fs::remove_dir_all(p)
+    } else {
+        std::fs::remove_file(p)
+    };
+    match res {
+        Ok(()) => (true, format!("Deleted '{}'", target_path)),
+        Err(e) => (false, format!("Delete failed: {}", e)),
+    }
+}
+
 #[pymodule]
 fn ice_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(version, m)?)?;
@@ -294,6 +506,14 @@ fn ice_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(score_memory_turns, m)?)?;
     m.add_function(wrap_pyfunction!(frame_diff_ratio, m)?)?;
     m.add_function(wrap_pyfunction!(frame_luma_contrast_edges, m)?)?;
+    m.add_function(wrap_pyfunction!(split_multi_command, m)?)?;
+    m.add_function(wrap_pyfunction!(match_skills, m)?)?;
+    m.add_function(wrap_pyfunction!(fs_list_dir, m)?)?;
+    m.add_function(wrap_pyfunction!(fs_find_files, m)?)?;
+    m.add_function(wrap_pyfunction!(fs_create_dir, m)?)?;
+    m.add_function(wrap_pyfunction!(fs_create_file, m)?)?;
+    m.add_function(wrap_pyfunction!(fs_rename_or_move, m)?)?;
+    m.add_function(wrap_pyfunction!(fs_safe_delete, m)?)?;
     m.add_class::<EventBus>()?;
     m.add_class::<SpatialIndex3D>()?;
     Ok(())

@@ -110,6 +110,40 @@ def try_studio_pipeline(agent: Any, command: str) -> bool:
     return True
 
 
+def try_skydive_fast_path(agent: Any, command: str) -> bool:
+    """Handle multi-app opening and native Rust File Explorer ops in <5 ms."""
+    from ice.skydive_engine import execute_multi_open, handle_file_command, split_commands
+
+    # 1. Native Rust File Explorer operations (list/create/find/safe-delete)
+    fs_res = handle_file_command(command, confirm_delete=False)
+    if fs_res is not None:
+        msg = f"File Explorer ({fs_res['action']}): {fs_res}"
+        logger.info(f"[SkydiveFS] {msg}")
+        agent._ui.emit("chat", msg)
+        agent._ui.emit("done", True)
+        return True
+
+    # 2. Multi-app / multi-tab open commands ("open youtube, gemini, chatgpt and calculator and notepad")
+    low = (command or "").lower().strip()
+    if low.startswith(("open ", "launch ", "start ")):
+        parts = split_commands(command)
+        if len(parts) >= 2:
+            res = execute_multi_open(command)
+            if res["opened"]:
+                msg = f"Opened {len(res['opened'])} items: {', '.join(res['opened'])}"
+                if res["skipped"]:
+                    msg += f" (skipped: {', '.join(res['skipped'])})"
+                logger.info(f"[SkydiveMultiOpen] {msg}")
+                agent._ui.emit("chat", msg)
+                agent._ui.emit("done", True)
+                return True
+    return False
+
+
 def dispatch_pre_kernel(agent: Any, command: str) -> bool:
     """Unified pre-kernel dispatch hook called by Agent._execute_task."""
-    return try_cloud_offload(agent, command) or try_studio_pipeline(agent, command)
+    return (
+        try_skydive_fast_path(agent, command)
+        or try_cloud_offload(agent, command)
+        or try_studio_pipeline(agent, command)
+    )
