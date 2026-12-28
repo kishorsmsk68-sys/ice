@@ -1,0 +1,12 @@
+{
+  "name": "ice-baileys-sidecar",
+  "version": "1.0.0",
+  "description": "WhatsApp Baileys sidecar for ICE AI",
+  "main": "index.js",
+  "type": "module",
+  "dependencies": {
+    "@whiskeysockets/baileys": "^6.7.18",
+    "pino": "^9.0.0",
+    "qrcode-terminal": "^0.12.0"
+  }
+}

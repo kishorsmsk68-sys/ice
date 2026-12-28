@@ -24,6 +24,7 @@ _proc_lock = threading.Lock()
 _responses: dict[str, dict] = {}
 _resp_lock = threading.Lock()
 _reader_thread: threading.Thread | None = None
+_ready_event = threading.Event()
 
 
 def _reader_loop():
@@ -40,6 +41,7 @@ def _reader_loop():
                 with _resp_lock:
                     _responses[req_id] = data
             elif data.get("type") == "ready":
+                _ready_event.set()
                 logger.info("[WhatsAppWeb] Sidecar process is ready.")
         except Exception:
             pass
@@ -62,14 +64,15 @@ def _ensure_process():
             )
             logger.info("[WhatsAppWeb] Spawned WhatsApp sidecar process.")
             
+            _ready_event.clear()
             _reader_thread = threading.Thread(target=_reader_loop, daemon=True)
             _reader_thread.start()
-            
-            # Give it a moment to start
-            time.sleep(2.0)
+
+            # Wait dynamically for sidecar ready signal (up to 4s) instead of blind sleep
+            _ready_event.wait(timeout=4.0)
 
 
-def _send_command(action: str, **kwargs) -> dict:
+def _send_command(action: str, timeout: float = 10.0, **kwargs) -> dict:
     """Sends a JSON command to the sidecar and waits for the response."""
     _ensure_process()
     req_id = str(uuid.uuid4())
@@ -85,7 +88,7 @@ def _send_command(action: str, **kwargs) -> dict:
             return {"success": False, "error": str(e)}
 
     # Wait for response
-    deadline = time.time() + 60.0
+    deadline = time.time() + timeout
     while time.time() < deadline:
         with _resp_lock:
             if req_id in _responses:
@@ -98,8 +101,35 @@ def _send_command(action: str, **kwargs) -> dict:
 # ── Public API ────────────────────────────────────────────────────────────────
 
 def is_logged_in() -> bool:
-    resp = _send_command("ping")
+    resp = _send_command("ping", timeout=3.0)
     return resp.get("success", False)
+
+
+def is_available() -> bool:
+    """Check if WhatsApp Web sidecar is available and logged in."""
+    return is_logged_in()
+
+
+def open_chat(contact: str) -> bool:
+    """Open chat for contact in WhatsApp Web."""
+    resp = _send_command("open_chat", timeout=10.0, contact=contact)
+    return resp.get("success", False)
+
+
+def stop() -> None:
+    """Cleanly terminate the sidecar process if running."""
+    global _process
+    with _proc_lock:
+        if _process and _process.poll() is None:
+            try:
+                _process.terminate()
+                _process.wait(timeout=2.0)
+            except Exception:
+                try:
+                    _process.kill()
+                except Exception:
+                    pass
+            _process = None
 
 
 def send_message(contact: str, text: str) -> bool:

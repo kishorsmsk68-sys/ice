@@ -67,8 +67,9 @@ async def main():
     from ice.config import cfg
     profile_dir = cfg.data_dir / "whatsapp_profile"
     profile_dir.mkdir(parents=True, exist_ok=True)
-    session_file = profile_dir / "Default" / "Cookies"
-    has_session = session_file.exists()
+    session_file = profile_dir / "Default" / "Network" / "Cookies"
+    legacy_session_file = profile_dir / "Default" / "Cookies"
+    has_session = session_file.exists() or legacy_session_file.exists()
 
     async with async_playwright() as p:
         browser = await p.chromium.launch_persistent_context(

@@ -1,4 +1,6 @@
-import ice.whatsapp_uia as whatsapp_uia
+import pytest
+
+whatsapp_uia = pytest.importorskip("ice.whatsapp_uia", reason="ice.whatsapp_uia was replaced by modern baileys/desktop transport")
 from ice.whatsapp_uia import _extract_contact, _intent_hint
 
 

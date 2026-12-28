@@ -9,6 +9,26 @@ from dataclasses import dataclass
 from typing import Dict, Any, List, Optional
 
 
+class TransportResult(str):
+    """
+    Result of a transport operation, inheriting from str for 100% backward compatibility
+    with code expecting a message_id string, while providing structured result attributes.
+    """
+    def __new__(
+        cls,
+        message_id: str,
+        success: bool = True,
+        transport_name: str = "",
+        error: Optional[str] = None,
+    ):
+        instance = super().__new__(cls, message_id)
+        instance.success = success
+        instance.message_id = message_id
+        instance.transport_name = transport_name
+        instance.error = error
+        return instance
+
+
 @dataclass
 class TransportEvent:
     raw_type: str
@@ -83,3 +103,12 @@ class WhatsAppTransport(ABC):
     @abstractmethod
     async def health(self) -> str:
         pass
+
+    def is_available(self) -> bool:
+        """Returns True if the transport is connected and available."""
+        if hasattr(self, "is_connected"):
+            try:
+                return bool(self.is_connected())
+            except Exception:
+                return False
+        return True

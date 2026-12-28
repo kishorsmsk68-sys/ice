@@ -2,7 +2,8 @@ import uuid
 from typing import Dict, Any, List, Optional
 from ice.skills.whatsapp.transport.base import (
     WhatsAppTransport, 
-    TransportOfflineError
+    TransportResult,
+    TransportOfflineError,
 )
 
 class DesktopTransport(WhatsAppTransport):
@@ -14,8 +15,15 @@ class DesktopTransport(WhatsAppTransport):
             
     async def disconnect(self) -> None:
         pass
+
+    def is_available(self) -> bool:
+        try:
+            import pyautogui
+            return True
+        except ImportError:
+            return False
         
-    async def send_text(self, jid: str, text: str) -> str:
+    async def send_text(self, jid: str, text: str) -> TransportResult:
         try:
             from ice.whatsapp_desktop import send_message_safe
         except ImportError:
@@ -27,9 +35,10 @@ class DesktopTransport(WhatsAppTransport):
         if not success:
             raise TransportOfflineError(f"Failed to send message to {contact_name}")
             
-        return str(uuid.uuid4())
+        msg_id = str(uuid.uuid4())
+        return TransportResult(msg_id, success=True, transport_name="desktop")
         
-    async def send_media(self, jid: str, media_path: str, caption: Optional[str] = None) -> str:
+    async def send_media(self, jid: str, media_path: str, caption: Optional[str] = None) -> TransportResult:
         try:
             from ice.whatsapp_desktop import send_media_safe
         except ImportError:
@@ -41,9 +50,10 @@ class DesktopTransport(WhatsAppTransport):
         if not success:
             raise TransportOfflineError(f"Failed to send media to {contact_name}")
             
-        return str(uuid.uuid4())
+        msg_id = str(uuid.uuid4())
+        return TransportResult(msg_id, success=True, transport_name="desktop")
         
-    async def send_voice_note(self, jid: str, audio_path: str = "", duration_s: float = 5.0) -> str:
+    async def send_voice_note(self, jid: str, audio_path: str = "", duration_s: float = 5.0) -> TransportResult:
         try:
             from ice.whatsapp_desktop import send_voice_note_safe
         except ImportError:
@@ -53,7 +63,8 @@ class DesktopTransport(WhatsAppTransport):
         success = send_voice_note_safe(contact_name, audio_path, duration_s)
         if not success:
             raise TransportOfflineError(f"Failed to send voice note to {contact_name}")
-        return str(uuid.uuid4())
+        msg_id = str(uuid.uuid4())
+        return TransportResult(msg_id, success=True, transport_name="desktop")
 
     async def open_chat(self, jid: str) -> str:
         try:

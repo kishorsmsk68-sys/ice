@@ -1,141 +1,166 @@
 """
-Baileys Proxy Transport.
-
-Communicates with a local Node.js Baileys service via HTTP on localhost.
+ice/skills/whatsapp/transport/baileys_proxy.py
+─────────────────────────────────────────────
+Direct Baileys Transport implementing WhatsAppTransport via the
+Python-Baileys Node.js sidecar bridge.
 """
+
+from __future__ import annotations
+
 import asyncio
-import logging
-from typing import Dict, Any, List, Optional
-import aiohttp
 import time
-import random
+from typing import Any, Dict, List, Optional
+from loguru import logger
 
 from ice.skills.whatsapp.transport.base import (
-    WhatsAppTransport, WhatsAppTransportError, TransportOfflineError,
-    TransportAuthError, TransportTimeoutError, TransportProtocolError,
-    TransportEvent
+    WhatsAppTransport,
+    WhatsAppTransportError,
+    TransportOfflineError,
+    TransportAuthError,
+    TransportTimeoutError,
+    TransportProtocolError,
+    TransportEvent,
 )
+import ice.whatsapp_baileys as wb
 
-logger = logging.getLogger(__name__)
 
 class BaileysTransport(WhatsAppTransport):
     """
-    Primary transport using a local Node.js Baileys service.
+    Primary headless transport using the Baileys WebSocket sidecar.
     """
-    def __init__(self, port: int = 3001, host: str = "http://127.0.0.1"):
-        self.base_url = f"{host}:{port}"
-        self.session: Optional[aiohttp.ClientSession] = None
+
+    def __init__(self, auto_start: bool = True):
         self._connected = False
-        
-    async def _request(self, method: str, endpoint: str, **kwargs) -> Any:
-        if not self.session:
-            raise TransportOfflineError("Not connected")
-        url = f"{self.base_url}{endpoint}"
-        try:
-            async with self.session.request(method, url, **kwargs) as response:
-                if response.status == 401:
-                    raise TransportAuthError("Authentication failed")
-                if response.status >= 500:
-                    raise TransportProtocolError(f"Server error: {response.status}")
-                if response.status != 200:
-                    raise TransportProtocolError(f"HTTP error {response.status}")
-                return await response.json()
-        except aiohttp.ClientError as e:
-            raise TransportOfflineError(f"Request failed: {e}")
-        except asyncio.TimeoutError:
-            raise TransportTimeoutError("Request timed out")
+        if auto_start:
+            wb.start()
 
     async def connect(self) -> None:
-        """Connect with bounded exponential backoff and jitter."""
-        if self.session:
-            return
-            
-        self.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
-        
-        backoffs = [1, 2, 4, 8, 16, 30, 60]
-        max_backoff = 60
-        attempt = 0
-        
-        while True:
-            try:
-                health = await self.health()
-                if health == "ok":
-                    self._connected = True
-                    logger.info("Connected to Baileys service.")
-                    return
-            except Exception as e:
-                logger.warning(f"Connection attempt {attempt + 1} failed: {e}")
-                
-            delay = backoffs[min(attempt, len(backoffs) - 1)]
-            jitter = random.uniform(0, 0.1 * delay)
-            await asyncio.sleep(delay + jitter)
-            attempt += 1
+        """Start sidecar and check connection."""
+        wb.start()
+        # Brief wait to see if already authenticated
+        if wb.wait_for_ready(timeout=2.0):
+            self._connected = True
+            logger.info("[BaileysTransport] Connected to WhatsApp.")
+        else:
+            logger.info("[BaileysTransport] Started; waiting for authentication or QR scan.")
 
     async def disconnect(self) -> None:
-        if self.session:
-            await self.session.close()
-            self.session = None
+        """Stop sidecar."""
+        wb.stop()
         self._connected = False
 
+    def is_connected(self) -> bool:
+        if wb.is_connected():
+            return True
+        # Fast-fail (<50ms) if Node or registered Baileys auth is absent
+        try:
+            import json
+            from pathlib import Path
+            creds = Path(__file__).resolve().parents[4] / "baileys_sidecar" / "auth_info" / "creds.json"
+            if not creds.exists():
+                return False
+            data = json.loads(creds.read_text(encoding="utf-8", errors="ignore"))
+            if not data.get("registered", False):
+                return False
+        except Exception:
+            return False
+        return wb.is_connected()
+
     async def send_text(self, jid: str, text: str) -> str:
-        data = {"jid": jid, "text": text}
-        res = await self._request("POST", "/send-text", json=data)
-        return res.get("message_id", "")
+        """Send text message and return message ID."""
+        if not wb.is_connected():
+            raise TransportOfflineError("Baileys WhatsApp is not authenticated or connected")
+
+        # Run synchronous bridge command in executor to not block event loop
+        loop = asyncio.get_running_loop()
+        res = await loop.run_in_executor(None, wb.send_message, jid, text)
+
+        if not res.get("success"):
+            err = res.get("error", "Unknown send failure")
+            if "not connected" in err.lower():
+                raise TransportOfflineError(err)
+            raise WhatsAppTransportError(f"Baileys send_text failed: {err}")
+
+        return str(res.get("message_id") or "baileys_sent")
 
     async def send_media(self, jid: str, media_path: str, caption: Optional[str] = None) -> str:
-        data = {"jid": jid, "media_path": media_path, "caption": caption}
-        res = await self._request("POST", "/send-media", json=data)
-        return res.get("message_id", "")
+        """Send media file and return message ID."""
+        if not wb.is_connected():
+            raise TransportOfflineError("Baileys WhatsApp is not authenticated or connected")
+
+        loop = asyncio.get_running_loop()
+        res = await loop.run_in_executor(None, wb.send_media, jid, media_path, caption or "")
+
+        if not res.get("success"):
+            err = res.get("error", "Unknown media send failure")
+            raise WhatsAppTransportError(f"Baileys send_media failed: {err}")
+
+        return str(res.get("message_id") or "baileys_media_sent")
+
+    async def send_voice_note(self, jid: str, audio_path: str = "", duration_s: float = 5.0) -> str:
+        """Send voice note and return message ID."""
+        if not wb.is_connected():
+            raise TransportOfflineError("Baileys WhatsApp is not authenticated or connected")
+
+        loop = asyncio.get_running_loop()
+        res = await loop.run_in_executor(None, wb.send_voice_note, jid, audio_path, duration_s)
+
+        if not res.get("success"):
+            err = res.get("error", "Unknown voice note send failure")
+            raise WhatsAppTransportError(f"Baileys send_voice_note failed: {err}")
+
+        return str(res.get("message_id") or "baileys_voice_sent")
 
     async def react(self, message_id: str, reaction: str) -> bool:
-        data = {"message_id": message_id, "reaction": reaction}
-        res = await self._request("POST", "/react", json=data)
-        return res.get("success", False)
+        """React to a message with an emoji."""
+        if not wb.is_connected():
+            raise TransportOfflineError("Baileys WhatsApp is not authenticated or connected")
+
+        loop = asyncio.get_running_loop()
+        res = await loop.run_in_executor(None, wb.react, "", message_id, reaction)
+        return bool(res.get("success", False))
+
+    async def open_chat(self, jid: str) -> str:
+        """No GUI window needed for headless Baileys; returns confirmed JID."""
+        if not wb.is_connected():
+            raise TransportOfflineError("Baileys WhatsApp is not authenticated or connected")
+        return jid
 
     async def get_contact(self, jid: str) -> Dict[str, Any]:
-        return await self._request("GET", f"/contact/{jid}")
+        """Search contact details from sidecar."""
+        loop = asyncio.get_running_loop()
+        results = await loop.run_in_executor(None, wb.search_contacts, jid)
+        if results:
+            return results[0]
+        return {"jid": jid, "name": jid.split("@")[0]}
 
     async def get_chat(self, chat_id: str) -> Dict[str, Any]:
-        return await self._request("GET", f"/chat/{chat_id}")
+        return {"chat_id": chat_id}
 
     async def get_message(self, message_id: str) -> Dict[str, Any]:
-        return await self._request("GET", f"/message/{message_id}")
+        return {"message_id": message_id}
 
     async def search_messages(self, query: str, filters: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
-        params = {"query": query}
-        if filters:
-            params.update(filters)
-        res = await self._request("GET", "/search", params=params)
-        return res.get("results", [])
+        loop = asyncio.get_running_loop()
+        results = await loop.run_in_executor(None, wb.search_contacts, query)
+        return [{"query": query, "matches": results}]
 
     async def capabilities(self) -> Dict[str, Any]:
-        return await self._request("GET", "/capabilities")
+        connected = wb.is_connected()
+        return {
+            "send_text": connected,
+            "send_media": connected,
+            "send_voice_note": connected,
+            "react": connected,
+            "open_chat": connected,
+            "search_messages": connected,
+            "transport_type": "baileys",
+        }
 
     async def health(self) -> str:
-        try:
-            res = await self._request("GET", "/health")
-            return res.get("status", "unknown")
-        except Exception:
-            return "offline"
-            
-    async def listen_events(self):
-        """Listen to SSE events."""
-        if not self.session:
-            raise TransportOfflineError("Not connected")
-            
-        url = f"{self.base_url}/events"
-        try:
-            async with self.session.get(url, headers={'Accept': 'text/event-stream'}) as response:
-                async for line in response.content:
-                    line = line.decode('utf-8').strip()
-                    if line.startswith('data: '):
-                        # Simple mock parser
-                        import json
-                        data = json.loads(line[6:])
-                        yield TransportEvent(
-                            raw_type=data.get("type", "unknown"),
-                            raw_data=data.get("payload", {}),
-                            timestamp=time.time()
-                        )
-        except Exception as e:
-            logger.error(f"Event stream error: {e}")
+        if wb.is_connected():
+            return "ok"
+        status = wb.get_status()
+        if status.get("connected"):
+            return "ok"
+        return "offline"

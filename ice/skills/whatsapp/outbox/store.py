@@ -43,10 +43,15 @@ class OutboxStore:
         self._ops = OperationRepo(db)
         self._outbox = OutboxRepo(db)
 
-    def submit(self, operation: Operation, outbox_record: OutboxRecord) -> None:
+    def submit(self, operation: Operation, outbox_record: OutboxRecord) -> bool:
         """
         Atomically persist an operation and its outbox record.
         If the idempotency key already exists, this is a no-op (safe).
+
+        Returns:
+            ``True`` when a new operation was stored and ``False`` when the
+            request was already present.  Callers must not dispatch when this
+            returns ``False``.
         """
         existing = self._ops.find_by_idempotency_key(
             operation.idempotency_key or ""
@@ -56,7 +61,7 @@ class OutboxStore:
                 f"[OutboxStore] Idempotency key already exists for "
                 f"op={existing['operation_id'][:8]}… — skipping duplicate."
             )
-            return
+            return False
 
         with self._db.transaction() as conn:
             now = time.time()
@@ -96,6 +101,7 @@ class OutboxStore:
             f"[OutboxStore] Submitted op={operation.operation_id[:8]}… "
             f"state={operation.state.value}"
         )
+        return True
 
     def get_pending(self) -> List[Dict]:
         """Get outbox records ready for dispatch."""

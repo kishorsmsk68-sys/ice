@@ -77,8 +77,8 @@ class ContactResolver:
                 
         candidates_scores.sort(key=lambda x: x[1], reverse=True)
         
-        if not candidates_scores:
-            # Fallback for when contacts exist but none match
+        # When no candidates match, or when top score < 0.6, return synthetic fallback with LOW confidence
+        if not candidates_scores or candidates_scores[0][1] < 0.6:
             synthetic = ContactCandidate(
                 jid=target,
                 display_name=target,
@@ -93,9 +93,7 @@ class ContactResolver:
         
         if top_score >= 1.0:
             band = ConfidenceBand.HIGH
-        elif top_score >= 0.6:
-            band = ConfidenceBand.MEDIUM
         else:
-            band = ConfidenceBand.LOW
+            band = ConfidenceBand.MEDIUM
             
         return [c for c, s in candidates_scores if s >= 0.6], band

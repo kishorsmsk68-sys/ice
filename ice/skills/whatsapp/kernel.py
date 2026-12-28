@@ -3,7 +3,7 @@ import os
 import uuid
 from pathlib import Path
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, Any
 from loguru import logger
 
 @dataclass
@@ -18,7 +18,7 @@ class WhatsAppKernel:
     
     _instance = None  # singleton
     
-    def __init__(self, db_path: Optional[str] = None):
+    def __init__(self, db_path: Optional[str] = None, transport: Optional[Any] = None):
         # Default DB path
         if db_path is None:
             db_path = str(Path.home() / '.ice' / 'whatsapp_twin.db')
@@ -50,15 +50,18 @@ class WhatsAppKernel:
         self._outbox_store = OutboxStore(self._db)
         self._verification = VerificationEngine(self._outbox_store)
         
-        # Transport: Desktop (pyautogui) for now
-        from ice.skills.whatsapp.transport.desktop import DesktopTransport
-        self._transport = DesktopTransport()
+        # Transport: Dual-tier (Baileys Tier 1 + Desktop Tier 2 fallback)
+        if transport is not None:
+            self._transport = transport
+        else:
+            from ice.skills.whatsapp.transport.composite import CompositeWhatsAppTransport
+            self._transport = CompositeWhatsAppTransport()
         
-        logger.info('[WhatsApp Kernel] V10 initialized with DesktopTransport')
+        logger.info('[WhatsApp Kernel] V10 initialized with CompositeWhatsAppTransport (Baileys + Desktop fallback)')
     
     def execute_sync(self, intent_type: str, target: str, message: str = '',
                      media_path: str = '', caption: str = '', duration_s: float = 5.0,
-                     source: str = 'agent') -> OperationResult:
+                     source: str = 'agent', idempotency_key: Optional[str] = None) -> OperationResult:
         """Synchronous entry point for the ICE agent."""
         from ice.skills.whatsapp.models import (
             OperationState, PolicyDecision, Operation, OutboxRecord, generate_idempotency_key
@@ -104,8 +107,11 @@ class WhatsAppKernel:
         operation_id = str(uuid.uuid4())
         jid_or_name = candidate.jid if candidate.jid else candidate.display_name
         
+        # The executive supplies its stable action id when one is available.
+        # Re-entering the same action must never produce a second send.
+        request_key = idempotency_key or operation_id
         idempotency_key = generate_idempotency_key(
-            operation_id=operation_id,
+            operation_id=request_key,
             normalized_recipient=candidate.normalized_name,
             normalized_payload=message or media_path or intent_type
         )
@@ -127,10 +133,22 @@ class WhatsAppKernel:
             state=OperationState.READY
         )
         
-        self._outbox_store.submit(op, outbox_rec)
+        if not self._outbox_store.submit(op, outbox_rec):
+            existing = self._outbox_store.find_by_idempotency_key(idempotency_key)
+            existing_id = existing.get("operation_id", "") if existing else ""
+            logger.info(
+                "[WhatsApp Kernel] Duplicate request suppressed for op=%s",
+                existing_id[:8],
+            )
+            return OperationResult(
+                success=True,
+                operation_id=existing_id,
+                message="Request already submitted; duplicate send suppressed",
+            )
         
         # 5. Dispatch
         self._outbox_store.update_operation_state(operation_id, OperationState.DISPATCHING)
+        self._outbox_store.update_outbox_state(outbox_rec.outbox_id, OperationState.DISPATCHING)
         try:
             loop = None
             try:
@@ -170,15 +188,42 @@ class WhatsAppKernel:
                 message_id = asyncio.run(_dispatch_async())
                 
             self._outbox_store.update_operation_state(
-                operation_id, OperationState.MESSAGE_ID_OBTAINED, transport_message_id=str(message_id)
+                operation_id,
+                OperationState.TRANSPORT_ACCEPTED,
+                transport_message_id=str(message_id),
+                last_evidence="transport_accepted",
+            )
+            self._outbox_store.update_operation_state(
+                operation_id,
+                OperationState.MESSAGE_ID_OBTAINED,
+                last_evidence=f"message_id={message_id}",
+            )
+            # The direct synchronous dispatch is complete.  Updating the
+            # outbox too is essential: otherwise OutboxWorker will treat this
+            # same message as READY and send it a second time.
+            self._outbox_store.update_outbox_state(
+                outbox_rec.outbox_id, OperationState.MESSAGE_ID_OBTAINED
             )
             return OperationResult(success=True, operation_id=operation_id, message="Dispatched successfully")
             
         except Exception as e:
+            # Desktop UI automation can fail after Enter has been pressed.
+            # Its outcome is therefore unknown, not safely retryable.  Never
+            # auto-retry an uncertain send or it may duplicate the message.
             self._outbox_store.update_operation_state(
-                operation_id, OperationState.FAILED_RETRYABLE, last_error=str(e)
+                operation_id,
+                OperationState.UNKNOWN,
+                last_error=str(e),
+                last_evidence="transport outcome uncertain; reconciliation required",
             )
-            return OperationResult(success=False, operation_id=operation_id, error=f"Transport failed: {e}")
+            self._outbox_store.update_outbox_state(
+                outbox_rec.outbox_id, OperationState.UNKNOWN
+            )
+            return OperationResult(
+                success=False,
+                operation_id=operation_id,
+                error=f"Transport outcome is uncertain and will not be retried automatically: {e}",
+            )
 
 def get_whatsapp_kernel() -> WhatsAppKernel:
     if WhatsAppKernel._instance is None:

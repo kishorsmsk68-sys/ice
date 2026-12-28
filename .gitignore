@@ -2,6 +2,7 @@
 .env
 credentials/
 google_client_secret*.json
+**/auth_info/
 
 # Python
 __pycache__/
