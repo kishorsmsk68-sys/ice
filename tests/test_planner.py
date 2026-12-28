@@ -15,4 +15,6 @@ def test_planner_can_parse_valid_json():
         result = planner.plan("click something", WorldState())
         assert result is not None
         assert len(result) == 1
-        assert result[0].get("action") == "click"
+        first_node = list(result.values())[0] if isinstance(result, dict) else result[0]
+        action = getattr(first_node, "action", None) or first_node.get("action")
+        assert action == "click"

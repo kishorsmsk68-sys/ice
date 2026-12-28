@@ -35,6 +35,13 @@ from ice.kernel.verifier import TieredVerifier, CompletionEvaluator
 from ice.kernel.model_router import ModelRouter, get_model_router, InferenceTier, RoutingDecision
 from ice.kernel.memory_interface import KernelMemoryInterface, get_memory_interface, MemoryTrust
 from ice.kernel.checkpoint import CheckpointManager, get_checkpoint_manager, TaskCheckpoint
+from ice.kernel.failure_store import (
+    log_failure,
+    mark_resolved,
+    search_failures,
+    get_failure_reflection_context,
+    clear_failures,
+)
 
 __all__ = [
     # Models

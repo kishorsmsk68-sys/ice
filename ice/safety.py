@@ -13,6 +13,8 @@ from __future__ import annotations
 import builtins
 import json
 import re
+import threading
+import time
 from typing import Any, Callable
 from loguru import logger
 from ice.speak import say
@@ -32,7 +34,61 @@ RISKY_ACTIONS = {
 
 ApprovalHandler = Callable[[str, dict[str, Any], str], bool]
 _approval_handler: ApprovalHandler | None = None
-_approved_actions: set[str] = set()
+
+
+class ApprovedActionCache:
+    """Thread-safe, bounded, TTL-expiring, task-scoped cache for approved actions."""
+
+    def __init__(self, max_size: int = 128, default_ttl_s: float = 300.0) -> None:
+        self._max_size = max_size
+        self._default_ttl_s = default_ttl_s
+        self._cache: dict[str, tuple[float, str | None]] = {}  # fingerprint -> (expiry_monotonic, task_id)
+        self._lock = threading.Lock()
+
+    def add(self, fingerprint: str, task_id: str | None = None, ttl_s: float | None = None) -> None:
+        with self._lock:
+            self._purge_expired()
+            if len(self._cache) >= self._max_size:
+                oldest_key = min(self._cache.keys(), key=lambda k: self._cache[k][0])
+                del self._cache[oldest_key]
+            ttl = ttl_s if ttl_s is not None else self._default_ttl_s
+            self._cache[fingerprint] = (time.monotonic() + ttl, task_id)
+
+    def contains(self, fingerprint: str, task_id: str | None = None) -> bool:
+        with self._lock:
+            if fingerprint not in self._cache:
+                return False
+            expiry, entry_task_id = self._cache[fingerprint]
+            if time.monotonic() > expiry:
+                del self._cache[fingerprint]
+                return False
+            if task_id is not None and entry_task_id is not None and entry_task_id != task_id:
+                return False
+            return True
+
+    def __contains__(self, fingerprint: str) -> bool:
+        return self.contains(fingerprint)
+
+    def clear(self, task_id: str | None = None) -> None:
+        with self._lock:
+            if task_id is None:
+                self._cache.clear()
+            else:
+                self._cache = {k: v for k, v in self._cache.items() if v[1] != task_id}
+
+    def _purge_expired(self) -> None:
+        now = time.monotonic()
+        expired = [k for k, (exp, _) in self._cache.items() if now > exp]
+        for k in expired:
+            del self._cache[k]
+
+
+_approved_actions = ApprovedActionCache()
+
+
+def clear_approved_actions(task_id: str | None = None) -> None:
+    """Clear cached action approvals globally or for a specific task."""
+    _approved_actions.clear(task_id=task_id)
 
 
 def set_approval_handler(handler: ApprovalHandler | None) -> None:
@@ -122,6 +178,7 @@ def check_action_safety(
     params: dict[str, Any],
     context_text: str = "",
     approval_handler: ApprovalHandler | None = None,
+    task_id: str | None = None,
 ) -> bool:
     """
     Check if the proposed action is risky.
@@ -129,7 +186,7 @@ def check_action_safety(
     """
     # Create a stable fingerprint for this action + params
     action_fingerprint = f"{action}:{json.dumps(params, sort_keys=True)}"
-    if action_fingerprint in _approved_actions:
+    if _approved_actions.contains(action_fingerprint, task_id=task_id):
         return True
 
     trigger_reason = _risky_reason(action, params, context_text)
@@ -151,14 +208,14 @@ def check_action_safety(
             approved = False
         logger.info(f"[Safety] UI approval result: {'approved' if approved else 'denied'}.")
         if approved:
-            _approved_actions.add(action_fingerprint)
+            _approved_actions.add(action_fingerprint, task_id=task_id)
         return approved
 
     try:
         ans = builtins.input(f"\n[SAFETY GATE] Allow execution of {action}? (y/N): ").strip().lower()
         approved = ans in ("y", "yes")
         if approved:
-            _approved_actions.add(action_fingerprint)
+            _approved_actions.add(action_fingerprint, task_id=task_id)
         return approved
     except (EOFError, KeyboardInterrupt):
         logger.error("[Safety] Input interrupted. Denying execution by default.")

@@ -64,7 +64,7 @@ class KernelStateManager:
 
     # ── Task & Goal Lifecycle ──────────────────────────────────────────────────
 
-    def start_task(self, prompt: str, timeout_s: float = 120.0) -> GoalModel:
+    def start_task(self, prompt: str, timeout_s: float = 300.0) -> GoalModel:
         with self._lock:
             self._version += 1
             self._task_id = f"task_{int(time.time()*1000)}"

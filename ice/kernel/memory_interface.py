@@ -97,11 +97,14 @@ class KernelMemoryInterface:
         # Search episodic memory
         if self._history_log:
             try:
-                episodes = self._history_log.search_episodes(prompt, top_k=top_k)
+                episodes = self._history_log.search_episodes(prompt, limit=top_k)
                 for ep in episodes:
-                    summary = ep.get("summary") or ep.get("goal", "")
-                    outcome = "succeeded" if ep.get("success") else "failed"
-                    memories.append(f"[Past task] '{summary}' — {outcome}")
+                    if isinstance(ep, dict):
+                        summary = ep.get("summary") or ep.get("goal", "")
+                        outcome = "succeeded" if ep.get("success") else "failed"
+                        memories.append(f"[Past task] '{summary}' — {outcome}")
+                    elif isinstance(ep, str) and ep.strip():
+                        memories.append(f"[Past episode] {ep[:140]}")
             except Exception as e:
                 logger.debug(f"[MemoryInterface] Episode search failed: {e}")
 
@@ -147,8 +150,11 @@ class KernelMemoryInterface:
             try:
                 self._history_log.record(
                     goal=prompt,
+                    command=prompt,
+                    thought=f"Task {'completed' if success else 'failed'} in {steps} steps ({duration_s:.1f}s)",
+                    action="task_outcome",
+                    params={"steps": steps, "duration_s": round(duration_s, 2)},
                     success=success,
-                    summary=f"Task {'completed' if success else 'failed'} in {steps} steps ({duration_s:.1f}s)",
                 )
                 logger.debug(f"[MemoryInterface] Episodic record saved for task_id={task_id}")
             except Exception as e:

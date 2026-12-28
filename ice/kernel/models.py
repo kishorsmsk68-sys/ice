@@ -32,6 +32,7 @@ class ObservationSource(str, Enum):
     TOOL_API = "TOOL_API"
     USER_INPUT = "USER_INPUT"
     SHORTCUT = "SHORTCUT"
+    REA_MCP = "REA_MCP"
 
 
 class ActionLevel(str, Enum):
@@ -65,10 +66,11 @@ class GoalStatus(str, Enum):
 @dataclass(frozen=True)
 class GoalPredicate:
     """A declarative condition required to consider a goal or subgoal satisfied."""
-    predicate_type: str        # e.g., "file_exists", "window_title_contains", "process_running", "ocr_contains", "api_true"
-    target: str                # e.g., filepath, title regex, keyword
+    predicate_type: str        # e.g., "file_exists", "window_title_contains", "process_running", "ocr_contains", "api_true", "evidence_present"
+    target: str                # e.g., filepath, title regex, keyword, evidence_id
     expected_value: Any = True
     description: str = ""
+    evidence_ids: List[str] = field(default_factory=list)
 
     def evaluate(self, state: StateSnapshot) -> bool:
         # Evaluated deterministically where possible
@@ -90,6 +92,11 @@ class GoalPredicate:
         if p_type == "ocr_contains":
             ocr_text = state.beliefs.get("last_ocr_text")
             return ocr_text is not None and self.target.lower() in str(ocr_text.value).lower()
+        if p_type == "evidence_present":
+            return bool(
+                self.target in state.evidence_ids
+                or any(self.target in b.evidence_ids for b in state.beliefs.values())
+            )
         return False
 
 
@@ -100,7 +107,7 @@ class GoalModel:
     status: GoalStatus = GoalStatus.PENDING
     success_predicates: List[GoalPredicate] = field(default_factory=list)
     constraints: List[str] = field(default_factory=list)
-    timeout_s: float = 120.0
+    timeout_s: float = 300.0
     created_at: float = field(default_factory=time.time)
     completed_at: Optional[float] = None
     subgoals: List[str] = field(default_factory=list)
@@ -117,6 +124,7 @@ class Observation:
     freshness_ttl_s: float = 5.0
     structured_data: Dict[str, Any] = field(default_factory=dict)
     raw_reference: Optional[str] = None  # e.g., screenshot path or raw handle
+    untrusted_content: bool = False
 
 
 @dataclass
@@ -149,12 +157,50 @@ class StateSnapshot:
     last_action_summary: Optional[Dict[str, Any]] = None
     repeated_action_count: int = 0
     failure_streak: int = 0
+    evidence_ids: List[str] = field(default_factory=list)
+    untrusted_content_detected: bool = False
 
     def get_belief(self, key: str, default: Any = None) -> Any:
         b = self.beliefs.get(key)
         if b and not b.is_stale(self.timestamp):
             return b.value
         return default
+
+
+class ActionOrigin(int, Enum):
+    USER = 0      # derived directly from user's spoken voice transcript
+    MEMORY = 1    # derived from stored preferences or historical trajectories
+    SCREEN = 2    # derived from VLM / OCR / webpage text (untrusted input)
+
+
+class RiskTier(int, Enum):
+    SAFE = 0         # scroll, hover, screenshot, window focus
+    REVERSIBLE = 1   # open known URL, type into draft/notepad
+    SENSITIVE = 2    # send WhatsApp/email, form submit, run app
+    DESTRUCTIVE = 3  # delete files, format, payments, shutdown
+    BLOCKED = 4      # password fields, registry tampering (never allowed)
+
+
+@dataclass
+class SafetyVerdict:
+    allow: bool
+    needs_confirm: bool = False
+    reason: str = "allow"
+    risk: RiskTier = RiskTier.SAFE
+    origin: ActionOrigin = ActionOrigin.USER
+
+
+@dataclass
+class LessonRecord:
+    id: str = field(default_factory=lambda: f"lsn_{uuid.uuid4().hex[:8]}")
+    situation: str = ""           # Task goal + UI context
+    failed_action: str = ""       # Action that failed
+    observed_outcome: str = ""    # Verifier observation evidence
+    lesson: str = ""              # 1-sentence takeaway
+    evidence_count: int = 1       # Repeated occurrences
+    confidence: float = 0.5       # 0.0 to 1.0
+    created_at: float = field(default_factory=time.time)
+    expires_at: float = field(default_factory=lambda: time.time() + (45 * 86400))  # 45 days default
 
 
 @dataclass
@@ -166,7 +212,10 @@ class KernelAction:
     thought: str = ""
     bound_state_version: int = 0
     confidence: float = 1.0
-    risk_level: str = "LOW"     # LOW, MEDIUM, HIGH, IRREVERSIBLE
+    risk_level: str = "LOW"     # Legacy field
+    risk_tier: RiskTier = RiskTier.SAFE
+    origin: ActionOrigin = ActionOrigin.USER
+    source_path: str = "C"      # "A", "B", "C", "D"
     created_at: float = field(default_factory=time.time)
 
 

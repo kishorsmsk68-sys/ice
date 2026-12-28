@@ -26,6 +26,8 @@ from typing import Any, Optional
 
 from loguru import logger
 
+from ice.spatial_index import SpatialIndex, TokenIndex
+
 
 # ── Element confidence thresholds ────────────────────────────────────────────
 
@@ -103,6 +105,40 @@ class StepRecord:
 # ── Main World State ──────────────────────────────────────────────────────────
 
 @dataclass
+# ── Canonical WFC Engine Graph Structures ──────────────────────────────────────
+
+@dataclass
+class WorldEntity:
+    """Discrete entity in the operating system environment."""
+    entity_id: str
+    entity_type: str                  # "host" | "process" | "window" | "browser_tab" | "modal" | "file" | "element"
+    label: str
+    attributes: dict[str, Any] = field(default_factory=dict)
+    timestamp: float = field(default_factory=time.time)
+
+
+@dataclass
+class WorldEdge:
+    """Attributed directed relationship between two world entities."""
+    source_id: str
+    target_id: str
+    relation: str                     # "RUNS" | "HAS_TAB" | "BLOCKED_BY_MODAL" | "CONTAINS" | "WRITES_TO"
+    attributes: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class WorldFact:
+    """Attributed world assertion with strict epistemic status and provenance."""
+    key: str
+    value: Any
+    source: str                       # "UIA" | "DOM" | "PROCESS" | "VISION_OCR" | "FILESYSTEM" | "NETWORK"
+    timestamp: float = field(default_factory=time.time)
+    confidence: float = 1.0           # 0.0 to 1.0 calibrated confidence
+    epistemic_status: str = "OBSERVED" # "OBSERVED" | "INFERRED" | "PREDICTED"
+    evidence_id: str | None = None
+
+
+@dataclass
 class WorldState:
     """
     Shared state object updated continuously by all agents.
@@ -122,6 +158,8 @@ class WorldState:
 
     # ── UI Layer ─────────────────────────────────────────────────────────
     detected_elements: list[UIElement] = field(default_factory=list)
+    _spatial_index: SpatialIndex = field(default_factory=SpatialIndex, repr=False)
+    _token_index: TokenIndex = field(default_factory=TokenIndex, repr=False)
     last_ocr_text: str = ""              # Full OCR text of current screen
     open_dialogs: list[str] = field(default_factory=list)
     clipboard_contents: str = ""
@@ -144,6 +182,22 @@ class WorldState:
     # Last 5 frames for loading/animation detection
     frame_history: deque = field(default_factory=lambda: deque(maxlen=5))
 
+    # ── Screen Capture & Power Optimization Layer ────────────────────────
+    is_idle: bool = True                 # True when no active task is running
+    is_audio_turn: bool = False          # True during pure audio/conversation turn
+    screen_capture_enabled: bool = True  # Master enable switch
+    screen_capture_paused: bool = False  # Dynamic pause flag
+    screen_capture_fps: float = 1.0      # Target screen capture frequency
+    last_screen_capture_time: float = 0.0 # Timestamp of most recent grab
+
+    # ── Canonical WFC Graph Layer (Part 4 Engine) ────────────────────────
+    entities: dict[str, WorldEntity] = field(default_factory=dict)
+    edges: list[WorldEdge] = field(default_factory=list)
+    facts: dict[str, WorldFact] = field(default_factory=dict)
+    graph_version: int = 1
+
+
+
     # ── Meta ─────────────────────────────────────────────────────────────
     session_start: float = field(default_factory=time.time)
     total_steps: int = 0
@@ -157,6 +211,7 @@ class WorldState:
     last_recovery_strategy: str = ""
     last_tool_used: str = "pyautogui"   # Which tool executed the last action
     last_speech: str = ""                # Last speech message uttered to user
+    team_trace: list[str] = field(default_factory=list)  # Internal agent teamwork traces
 
     # ── Face Recognition Layer ────────────────────────────────────────────
     current_user: Optional[str] = None   # Name of physically present user (from camera)
@@ -168,6 +223,27 @@ class WorldState:
         """Store the latest compact object detections from the shared camera."""
         self.camera_objects = objects[:20]
         self.camera_objects_updated_at = time.time()
+
+    def record_fact(self, key: str, value: Any, source: str = "OBSERVED", confidence: float = 1.0, epistemic_status: str = "OBSERVED", evidence_id: str | None = None) -> None:
+        """Record an attributed fact with provenance into the canonical World Model."""
+        self.facts[key] = WorldFact(
+            key=key, value=value, source=source,
+            confidence=confidence, epistemic_status=epistemic_status,
+            evidence_id=evidence_id
+        )
+        self.graph_version += 1
+
+    def add_entity(self, entity_id: str, entity_type: str, label: str, attributes: dict[str, Any] | None = None) -> WorldEntity:
+        """Register a discrete OS or application entity in the World Model graph."""
+        e = WorldEntity(entity_id=entity_id, entity_type=entity_type, label=label, attributes=attributes or {})
+        self.entities[entity_id] = e
+        self.graph_version += 1
+        return e
+
+    def add_edge(self, source_id: str, target_id: str, relation: str, attributes: dict[str, Any] | None = None) -> None:
+        """Register a directed relational edge between two world entities."""
+        self.edges.append(WorldEdge(source_id=source_id, target_id=target_id, relation=relation, attributes=attributes or {}))
+        self.graph_version += 1
 
 
     def update_from_window_context(self, ctx: Any) -> None:
@@ -188,7 +264,7 @@ class WorldState:
             self.current_url = getattr(ctx, "url", self.current_url)
 
     def update_from_omniparser(self, elements: list[dict]) -> None:
-        """Update UI layer from OmniParser detected elements."""
+        """Update UI layer from OmniParser detected elements and rebuild spatial indices."""
         self.detected_elements = [
             UIElement(
                 element_id=e.get("element_id", i),
@@ -201,6 +277,8 @@ class WorldState:
             )
             for i, e in enumerate(elements)
         ]
+        self._spatial_index.build(self.detected_elements)
+        self._token_index.build(self.detected_elements)
 
     def update_ocr(self, ocr_text: str) -> None:
         """Update OCR text and classify page type from content."""
@@ -256,16 +334,49 @@ class WorldState:
             self.failed_steps.append(record)
 
     def get_element(self, element_id: int) -> Optional[UIElement]:
-        """Fetch a detected element by its ID."""
-        for el in self.detected_elements:
-            if el.element_id == element_id:
-                return el
+        """Fetch a detected element by its ID (O(1) via spatial index map)."""
+        el = self._spatial_index.get_by_id(element_id)
+        if el is not None:
+            return el
+        for item in self.detected_elements:
+            if item.element_id == element_id:
+                return item
         return None
 
+    def get_element_at(self, x: int, y: int) -> Optional[UIElement]:
+        """Find the most specific UIElement containing point (x, y) in O(1) expected time."""
+        return self._spatial_index.query_point(x, y)
+
+    def find_elements_in_rect(self, x1: int, y1: int, x2: int, y2: int) -> list[UIElement]:
+        """Find all elements within bounding box [x1, y1, x2, y2]."""
+        return self._spatial_index.query_rect(x1, y1, x2, y2)
+
+    def find_elements_near(self, x: int, y: int, k: int = 1) -> list[UIElement]:
+        """Find k-nearest elements to (x, y)."""
+        return self._spatial_index.query_knn(x, y, k=k)
+
+    def find_neighbor(
+        self,
+        element: UIElement,
+        direction: str,
+        max_distance: float = 1200.0,
+    ) -> Optional[UIElement]:
+        """Find adjacent element in a cardinal direction ('right', 'left', 'above', 'below')."""
+        return self._spatial_index.query_directional(element, direction, max_distance=max_distance)
+
     def get_elements_by_text(self, text: str) -> list[UIElement]:
-        """Find all elements whose label or OCR text contains the query."""
+        """Find all elements matching text via inverted index with fallback to linear scan."""
+        indexed_results = self._token_index.search_exact(text)
+        if indexed_results:
+            return indexed_results
         t = text.lower()
         return [el for el in self.detected_elements if t in el.label.lower() or t in el.text.lower()]
+
+    def search_elements_fast(self, query: str, fuzzy: bool = True) -> list[UIElement]:
+        """Fast lexical and fuzzy search using Inverted Token Index."""
+        if fuzzy:
+            return self._token_index.search_fuzzy(query)
+        return self._token_index.search_exact(query)
 
     def summary(self) -> str:
         """Return a compact summary string for LLM prompts."""

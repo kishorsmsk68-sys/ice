@@ -71,8 +71,24 @@ class RecoveryManager:
         if verification.status == VerificationStatus.UNKNOWN:
             return FailureClass.UNKNOWN_STATE
             
-        if verification.reason and "not found" in verification.reason.lower():
+        reason = (verification.reason or "").lower()
+        if "not found" in reason:
             return FailureClass.ELEMENT_NOT_FOUND
+
+        if any(term in reason for term in ("timeout", "timed out", "deadline")):
+            return FailureClass.TIMEOUT
+
+        if any(term in reason for term in ("network", "connection", "disconnected", "offline", "socket", "dns", "http", "unreachable")):
+            return FailureClass.NETWORK_FAILURE
+
+        if any(term in reason for term in ("permission", "denied", "forbidden", "unauthorized", "privileged", "uac", "admin")):
+            return FailureClass.PERMISSION_DENIED
+
+        if any(term in reason for term in ("tool failure", "driver crash", "subsystem", "exception in tool", "tool error")):
+            return FailureClass.TOOL_FAILURE
+
+        if any(term in reason for term in ("app crash", "stopped working", "process died", "window closed")):
+            return FailureClass.APPLICATION_CRASHED
 
         # Check for window divergence
         active_title = snapshot.active_window.get("title", "")
@@ -113,7 +129,55 @@ class RecoveryManager:
 
         if failure_class == FailureClass.UNKNOWN_STATE:
             # Wait briefly and re-inspect
-            return "wait", {"duration": 1.0, "thought": "State uncertain. Waiting for UI animation to settle."}
+            return "wait", {"duration": 1.0, "seconds": 1.0, "thought": "State uncertain. Waiting for UI animation to settle."}
+
+        if failure_class == FailureClass.NETWORK_FAILURE:
+            if snapshot.failure_streak >= 2:
+                return "speak", {
+                    "text": "Network connection error encountered. Please check your internet connection.",
+                    "thought": "Persistent network failure. Requesting user assistance.",
+                }
+            return "wait", {
+                "duration": 2.0,
+                "seconds": 2.0,
+                "thought": "Network failure detected. Waiting 2.0s for connectivity to recover before retry.",
+            }
+
+        if failure_class == FailureClass.PERMISSION_DENIED:
+            return "speak", {
+                "text": "Permission was denied for this operation. Please grant administrator rights or approve the prompt.",
+                "thought": "Permission denied error encountered. Requesting user authorization.",
+            }
+
+        if failure_class == FailureClass.TIMEOUT:
+            if snapshot.failure_streak >= 2:
+                return "speak", {
+                    "text": "The operation timed out repeatedly. Would you like me to continue waiting?",
+                    "thought": "Persistent timeout. Asking user for guidance.",
+                }
+            return "wait", {
+                "duration": 2.0,
+                "seconds": 2.0,
+                "thought": "Operation timed out. Waiting for background operation or interface to stabilize.",
+            }
+
+        if failure_class == FailureClass.TOOL_FAILURE:
+            if snapshot.failure_streak >= 2:
+                tool_name = action.action_type
+                return "speak", {
+                    "text": f"Subsystem tool '{tool_name}' failed repeatedly. Please check the tool service.",
+                    "thought": f"Persistent tool failure for '{tool_name}'. Alerting user.",
+                }
+            return "hotkey", {
+                "keys": ["escape"],
+                "thought": f"Tool failure encountered during '{action.action_type}'. Resetting focus and dismissing error dialogs with Escape.",
+            }
+
+        if failure_class == FailureClass.GOAL_BLOCKED:
+            return "speak", {
+                "text": "I am blocked from achieving this goal. Could you assist me?",
+                "thought": "Goal is unrecoverable or blocked. Requesting user input.",
+            }
 
         # Default action failure recovery: fallback to shortcut or re-orientation
         return "re_observe", {"thought": "Action failed. Re-evaluating screen context."}

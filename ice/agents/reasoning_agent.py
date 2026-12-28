@@ -75,6 +75,35 @@ class ReasoningAgent:
         enriched_step = dict(step_data)
         enriched_step["world_context"] = world_state.summary()
 
+        # Phase 11: 4-Role Cognitive Council Deliberation
+        council_verdict = None
+        try:
+            from ice.kernel.council import get_council
+            scene_sum = (
+                world_state.scene_graph.to_llm_summary()
+                if hasattr(world_state, "scene_graph") and world_state.scene_graph
+                else ""
+            )
+            temp_sum = ""
+            try:
+                from ice.temporal_vision import get_temporal
+                temp_sum = get_temporal().summarize_for_llm()
+            except Exception:
+                pass
+
+            task_name = str(step_data.get("action") or getattr(world_state, "current_goal", ""))
+            council_verdict = get_council().deliberate(
+                task_text=task_name,
+                active_app=getattr(world_state, "active_app", ""),
+                window_title=getattr(world_state, "active_window_title", ""),
+                scene_summary=scene_sum,
+                temporal_summary=temp_sum,
+            )
+            enriched_step["council"] = council_verdict.to_llm_prompt_snippet()
+            logger.info(f"[ReasoningAgent] Council verdict: {council_verdict.risk_level.upper()} risk | conf={council_verdict.confidence:.2f}")
+        except Exception as _c_exc:
+            logger.debug(f"[ReasoningAgent] Council deliberation error (non-fatal): {_c_exc}")
+
         try:
             raw_dict = reason.decide(
                 screenshot=screenshot,
@@ -83,6 +112,7 @@ class ReasoningAgent:
                 window_context=window_context,
                 elements=[element.to_dict() for element in world_state.detected_elements],
                 ocr_text=world_state.last_ocr_text,
+                world_state=world_state,
             )
         except Exception as e:
             logger.error(f"[ReasoningAgent] LLM call failed: {e}")

@@ -114,9 +114,13 @@ class VerifierAgent:
         # OCR Signal
         expect_ocr = step_data.get("expect_ocr", "").lower().strip()
         try:
-            import ice.capture as cap
             import ice.ocr as ocr_mod
-            ocr_text = ocr_mod.run(verify_screenshot).lower() if hasattr(ocr_mod, 'run') else ""
+            if hasattr(ocr_mod, "extract_text"):
+                ocr_text = ocr_mod.extract_text(verify_screenshot).lower()
+            elif hasattr(ocr_mod, "run"):
+                ocr_text = ocr_mod.run(verify_screenshot).lower()
+            else:
+                ocr_text = world_state.last_ocr_text.lower()
         except Exception:
             ocr_text = world_state.last_ocr_text.lower()
         ocr_confidence = 1.0 if (expect_ocr and expect_ocr in ocr_text) else (0.5 if not expect_ocr else 0.0)

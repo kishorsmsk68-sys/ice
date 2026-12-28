@@ -151,3 +151,36 @@ class MemoryAgent:
             return sm.find_skill(goal)
         except Exception:
             return None
+
+    def recall(self, query: str, limit: int = 3) -> list[str]:
+        """
+        Retrieve relevant past Reflexion lessons, reusable skills, and recent
+        episodic memories for a command. Never raises or blocks on missing DBs.
+        """
+        memories: list[str] = []
+
+        # 1. Reflexion failure store
+        try:
+            from ice.kernel.failure_store import get_failure_reflection_context
+            ref_ctx = get_failure_reflection_context(query, limit=limit)
+            if ref_ctx:
+                memories.append(ref_ctx)
+        except Exception as exc:
+            logger.debug(f"[MemoryAgent] failure_store recall note: {exc}")
+
+        # 2. Reflexion SQLite advisory lesson
+        try:
+            from ice.kernel.reflection import get_relevant_lesson
+            lesson = get_relevant_lesson(query)
+            if lesson:
+                memories.append(f"[Lesson] {lesson}")
+        except Exception as exc:
+            logger.debug(f"[MemoryAgent] reflection recall note: {exc}")
+
+        # 3. Procedural skill match
+        skill = self.find_skill(query)
+        if skill:
+            rate = float(skill.get("success_rate", 1.0)) * 100
+            memories.append(f"[Skill] '{skill.get('name', query)}' ({rate:.0f}% success)")
+
+        return memories[:limit]

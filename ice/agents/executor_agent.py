@@ -21,6 +21,14 @@ import ice.act as act
 from ice.agents.reasoning_agent import ActionDecision
 from ice.world_model import WorldState
 
+# Phase 10: Post-action settle + temporal tracking
+try:
+    from ice.settle import wait_after_action
+    from ice.temporal_vision import get_temporal
+    _PHASE10_EXEC = True
+except ImportError:
+    _PHASE10_EXEC = False
+
 
 class ExecutorAgent:
     """
@@ -271,6 +279,34 @@ class ExecutorAgent:
         # ── Update WorldState ─────────────────────────────────────────────────
         world_state.last_action = {"action": action, "params": params}
         world_state.last_action_success = success
+        # Store action name for temporal vision event tagging
+        world_state._last_action_name = action
+
+        # Phase 10: Post-action settle — wait for UI to react, then settle
+        if _PHASE10_EXEC and action in {"click", "double_click", "type", "hotkey", "scroll"}:
+            try:
+                wait_after_action(action_name=action, timeout=4.0)
+                temporal = get_temporal()
+                if temporal.is_stuck():
+                    logger.warning("[ExecutorAgent] Temporal: screen stuck after action — possible no-op")
+                elif not temporal.did_screen_change_after_action():
+                    logger.warning("[ExecutorAgent] Temporal: screen did NOT change after action")
+            except Exception as _settle_exc:
+                logger.debug(f"[ExecutorAgent] Post-action settle error (non-fatal): {_settle_exc}")
+
+        # Phase 11: Sync verified experience to Obsidian Vault
+        try:
+            from ice.memory.obsidian_vault import get_vault_bridge
+            get_vault_bridge().record_experience(
+                task=str(getattr(world_state, "current_goal", "") or action),
+                hypothesis=decision.thought or f"Execute {action}",
+                outcome="success" if success else "failure",
+                confidence=decision.confidence,
+                app_name=str(getattr(world_state, "active_app", "")),
+                notes=f"Action: {action} {params} | Tool: {tool}",
+            )
+        except Exception as _obs_exc:
+            logger.debug(f"[ExecutorAgent] Obsidian sync error (non-fatal): {_obs_exc}")
 
         if success:
             logger.info(f"[ExecutorAgent] ✓ '{action}' succeeded (tool={tool})")

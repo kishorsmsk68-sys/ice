@@ -41,8 +41,14 @@ class ToolRouter:
         params = decision.params
         confidence = decision.confidence
 
-        if action == "mcp_call":
+        if action == "mcp_call" or action in (
+            "reverse_engineer", "inspect_binary", "analyze_app", "decompile",
+            "trace_feature", "inspect_artifact"
+        ):
             return "mcp"
+
+        if action.startswith("whatsapp_") or action == "whatsapp":
+            return "whatsapp"
 
         # ── Type actions → always clipboard (most reliable) ───────────────────
         if action == "type":
@@ -54,7 +60,7 @@ class ToolRouter:
 
         # ── Hotkey/Scroll/Wait/Done → always native OS ────────────────────────
         if action in ("hotkey", "scroll", "wait", "done", "speak",
-                      "open_app", "screenshot"):
+                      "open_app", "screenshot", "record_audio", "new_tab", "open_new_tab", "search_web"):
             return "pyautogui"
 
         # ── Named-control click/type → try UIA for Windows desktop apps ────────

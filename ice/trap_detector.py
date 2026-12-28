@@ -50,6 +50,12 @@ TRAP_PATTERNS: dict[str, list[str]] = {
         "skip in ", "advertisement",
         "sign up for free", "limited time offer",
     ],
+    "browser_prompt": [
+        "set as default", "make default", "make chrome default",
+        "make chrome your default", "default browser", "switch your default",
+        "continue without an account", "sign in to chrome", "don't switch",
+        "not now", "skip",
+    ],
     "session_expired": [
         "session expired", "please sign in again",
         "you have been logged out", "your session has ended",

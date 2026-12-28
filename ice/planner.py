@@ -45,9 +45,11 @@ CRITICAL GMAIL & GOOGLE WORKSPACE RULES:
 - To write a summary to a document or notepad: use action="Type email summary into <app>" with is_background=false
 - NEVER use action="Connect to Gmail API" — always specify the exact tool.
 
-CRITICAL MULTI-APP RULES:
-- If the user asks to open multiple applications simultaneously (e.g., "open youtube calculator and chrome"), you MUST create a separate node for EACH application.
-- For simple application launches (e.g. "open chrome", "open calculator", "open youtube", "open settings"), you MUST set `is_background: true`. This allows the agent to launch them concurrently in background threads.
+CRITICAL MULTI-APP & BROWSER TAB RULES:
+- When the user asks to open multiple websites in a browser (e.g. "open chatgpt, gemini, youtube, claude on chrome"):
+  1. The FIRST site opens the browser window: action="Open Chrome to <url>", is_background=false, depends_on=[].
+  2. Each SUBSEQUENT site MUST be opened as a sequential new tab: action="Open new tab to <url>", is_background=false, and MUST depend on the previous node: depends_on=[previous_node_id].
+  3. NEVER launch multiple browser windows simultaneously in parallel background threads, as this spawns conflicting modal popups and default browser dialogs.
 
 JSON Format:
 [
@@ -218,11 +220,16 @@ class Planner:
                         first_word = parts[0].split()[0]
                         part = f"{first_word} {part}"
 
+                    # If multiple items are web/browser destinations, make them sequential tabs
+                    is_browser_seq = any(w in lower for w in ("chrome", "browser", "edge", "tab", ".com", "youtube", "chatgpt", "gemini", "claude"))
+                    depends = [nodes[-1]["id"]] if (is_browser_seq and nodes) else []
+                    is_bg = False if is_browser_seq else (True if part.startswith("open ") else False)
+
                     nodes.append({
                         "id": f"fallback_action_{i}",
                         "action": part,
-                        "depends_on": [],
-                        "is_background": True if part.startswith("open ") else False,
+                        "depends_on": depends,
+                        "is_background": is_bg,
                         "expect_visual": f"Target for '{part}' is visible"
                     })
                 return self._build_graph(nodes)
@@ -239,7 +246,8 @@ class Planner:
         }])
 
     def _build_graph(self, steps: list[dict]) -> dict[str, TaskNode]:
-        """Convert a list of JSON dicts into a dict of TaskNodes."""
+        """Convert a list of JSON dicts into a validated, deadlock-free dict of TaskNodes."""
+        from ice.dag_scheduler import DAGScheduler
         graph = {}
         for s in steps:
             node_id = s.get("id", f"node_{len(graph)}")
@@ -250,7 +258,7 @@ class Planner:
                 is_background=s.get("is_background", False),
                 metadata={k: v for k, v in s.items() if k not in ("id", "action", "depends_on", "is_background")}
             )
-        return graph
+        return DAGScheduler.sanitize_cycles(graph)
 
     def replan_tail(
         self,
