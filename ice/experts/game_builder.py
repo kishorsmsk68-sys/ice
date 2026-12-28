@@ -1664,12 +1664,22 @@ def generate_game_code_ai(instruction: str, target_format: str = "html") -> str:
     if target_format == "python":
         raise RuntimeError("AI Python desktop game codegen uses validated built-in template")
 
+    # Inject progressive-disclosure GitHub-inspired SKILL.md guidance
+    system_prompt = _GAME_AI_HTML_SYSTEM
+    try:
+        from ice.skills_loader import SkillRegistry
+        skill_ctx = SkillRegistry().build_active_prompt(f"ai game builder html5 game {instruction}", top_k=1)
+        if skill_ctx:
+            system_prompt = f"{system_prompt}\n\n{skill_ctx}"
+    except Exception:
+        pass
+
     user_msg = (
         f"Build a fun, polished, responsive HTML5 Canvas game for this request:\n{instruction}\n\n"
         "Requirements: single self-contained HTML file with <canvas>, score/HUD, Web Audio SFX, "
         "start/game-over/restart loop, keyboard+mouse support, NO external CDNs."
     )
-    raw = _fetch_code_from_ai(_GAME_AI_HTML_SYSTEM, user_msg)
+    raw = _fetch_code_from_ai(system_prompt, user_msg)
     if not raw:
         raise RuntimeError("[GameBuilder AI] All AI providers failed to return game code")
 
@@ -1761,20 +1771,23 @@ def build_game(
             logger.success(f"[GameBuilder] ✓ Python game saved: {game_path}")
             return result
 
-        # HTML5 Canvas / 3D Runner Web Game
+        # HTML5 Canvas / 3D Runner Web Game — AI-first for ALL requests (templates are fallback only)
         html_content: str | None = None
-        if game_type == "custom" and prefer_ai:
+        if prefer_ai:
             try:
                 html_content = generate_game_code_ai(instruction, target_format="html")
-                logger.success(f"[GameBuilder] ✓ AI custom HTML5 game validated ({len(html_content)} bytes)")
+                result["generated_by"] = "ai"
+                logger.success(f"[GameBuilder] ✓ AI HTML5 game validated ({len(html_content)} bytes) for {game_type}")
             except Exception as ai_exc:
-                logger.warning(f"[GameBuilder] Custom AI codegen skipped/failed ({ai_exc!r}); falling back to space_shooter")
-                game_type = "space_shooter"
-                result["game_type"] = game_type
+                logger.warning(f"[GameBuilder] AI codegen skipped/failed ({ai_exc!r}); falling back to {game_type} template")
+                if game_type == "custom":
+                    game_type = "space_shooter"
+                    result["game_type"] = game_type
 
         if html_content is None:
             template_fn = _HTML_TEMPLATES.get(game_type, _html_space_shooter)
             html_content = template_fn(slug)
+            result["generated_by"] = "template_fallback"
 
         ok, err = validate_html_game(html_content)
         if not ok:

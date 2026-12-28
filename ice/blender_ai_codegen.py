@@ -761,6 +761,13 @@ def generate_blender_code_ai(object_description: str) -> str:
     in Blender, and retries once with error feedback on failure.
     """
     system_prompt = _SYSTEM_PROMPT
+    try:
+        from ice.skills_loader import SkillRegistry
+        skill_ctx = SkillRegistry().build_active_prompt(f"blender 3d modeling {object_description}", top_k=1)
+        if skill_ctx:
+            system_prompt = f"{system_prompt}\n\n{skill_ctx}"
+    except Exception:
+        pass
     user_msg = _USER_TEMPLATE.format(object_description=object_description)
 
     logger.info(f"[Blender AI] Generating mesh code for: {object_description!r}")
@@ -818,7 +825,15 @@ def generate_blender_animation_ai(
     )
 
     logger.info(f"[BlenderAnim AI] Generating animation for: {description!r}")
-    code = _fetch_code_from_ai(_ANIM_AI_SYSTEM_PROMPT, user_msg)
+    anim_sys = _ANIM_AI_SYSTEM_PROMPT
+    try:
+        from ice.skills_loader import SkillRegistry
+        skill_ctx = SkillRegistry().build_active_prompt(f"blender 3d animation {description}", top_k=1)
+        if skill_ctx:
+            anim_sys = f"{anim_sys}\n\n{skill_ctx}"
+    except Exception:
+        pass
+    code = _fetch_code_from_ai(anim_sys, user_msg)
     if not code:
         raise RuntimeError("[BlenderAnim AI] All AI providers failed to generate animation code")
 

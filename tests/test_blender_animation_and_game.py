@@ -379,6 +379,39 @@ def test_validate_html_game_rejects_broken_js_and_cdn():
 def test_build_game_auto_opens_browser(tmp_path):
     with patch("ice.experts.game_builder.os.path.exists", return_value=False), \
          patch("ice.experts.game_builder.webbrowser.open") as mock_open:
-        res = build_game("make a pong game", output_dir=str(tmp_path), open_browser=True)
+        res = build_game("make a pong game", output_dir=str(tmp_path), open_browser=True, prefer_ai=False)
         assert res["success"] is True
         assert mock_open.called
+
+
+def test_ai_first_game_and_blender_inject_github_skills(tmp_path):
+    from ice.skills_loader import SkillRegistry
+
+    reg = SkillRegistry()
+    catalog = reg.compact_catalog()
+    assert "ai-game-builder" in catalog
+    assert "blender-3d-studio" in catalog
+    assert "threejs-3d-modeling" in catalog
+
+    valid_html = """<!DOCTYPE html>
+<html><body><canvas id="g" width="640" height="480"></canvas>
+<script>
+const c = document.getElementById('g');
+const ctx = c.getContext('2d');
+function loop() { requestAnimationFrame(loop); }
+</script></body></html>"""
+
+    # Known genre "space_shooter" MUST invoke AI first with ai-game-builder SKILL.md injected
+    with patch("ice.blender_ai_codegen._fetch_code_from_ai", return_value=valid_html) as mock_ai:
+        res = build_game("make a small space shooter game", output_dir=str(tmp_path), open_browser=False, prefer_ai=True)
+    assert res["success"] is True
+    assert res["generated_by"] == "ai"
+    assert "ai-game-builder" in mock_ai.call_args[0][0]
+
+    # Known 3D model "coffee cup" MUST invoke AI first with blender-3d-studio SKILL.md injected
+    fake_bpy = "import bpy\nimport bmesh\n" + ("# procedural detail\n" * 10)
+    with patch("ice.blender_ai_codegen._fetch_code_from_ai", return_value=fake_bpy) as mock_b, \
+         patch("ice.blender_ai_codegen._validate_blender_code", return_value=(True, "")):
+        script = build_pro_blender_script("create a coffee cup in blender", use_ai=True)
+    assert "procedural detail" in script
+    assert "blender-3d-studio" in mock_b.call_args[0][0]

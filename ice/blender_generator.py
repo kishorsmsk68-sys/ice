@@ -1487,10 +1487,12 @@ def build_blender_script(
     return build_pro_blender_script(clean)
 
 
-def build_pro_blender_script(instruction: str) -> str:
+def build_pro_blender_script(instruction: str, *, use_ai: bool = True) -> str:
     """
-    Build a complete, standalone, production-grade Python script for Blender 4.x/5.3+
-    tailored to the user's modeling or animation instruction.
+    Build a complete, standalone, production-grade Python script for Blender 4.x/5.3+.
+
+    AI-first: injects `skills/blender-3d-studio/SKILL.md` and generates custom `bpy`/`bmesh`
+    code via AI for ALL 3D model requests. Static templates are offline/failure fallbacks only.
     """
     # Strip any reflexion advisory injected by the executive kernel
     clean_instruction = re.sub(r'\s*\[Advisory memory[^\]]*\]', '', instruction, flags=re.DOTALL).strip()
@@ -1498,40 +1500,17 @@ def build_pro_blender_script(instruction: str) -> str:
 
     if detect_animation_intent(instruction):
         from ice.blender_animation import build_blender_animation_script
-        return build_blender_animation_script(instruction)
+        return build_blender_animation_script(instruction, use_ai=use_ai)
 
-    model_type = detect_model_type(instruction)
-
-    if model_type == "gaming_world":
-        return _generate_gaming_world().strip()
-    elif model_type == "building":
-        return _generate_building().strip()
-    elif model_type == "coffee_cup":
-        return _generate_coffee_cup().strip()
-    elif model_type == "wine_glass":
-        return _generate_wine_glass().strip()
-    elif model_type == "donut":
-        return _generate_donut().strip()
-    elif model_type == "furniture":
-        return _generate_furniture().strip()
-    elif model_type == "weapon":
-        return _generate_weapon().strip()
-    elif model_type == "landscape":
-        return _generate_landscape().strip()
-    elif model_type == "vase":
-        return _generate_vase().strip()
-    elif model_type == "crystal":
-        return _generate_crystal().strip()
-    else:
-        # Tier 2 AI Dynamic Brain: Generate novel mesh code for any 3D object
+    # AI-first for ALL 3D models (including coffee cup, buildings, worlds, and novel objects)
+    if use_ai:
         try:
             from loguru import logger as _logger
             from ice.blender_ai_codegen import generate_blender_code_ai, sanitize_blender_code
-            _logger.info(f"[Blender AI] Invoking AI brain for novel object: {instruction!r}")
+            _logger.info(f"[Blender AI] Generating AI-first 3D script for: {instruction!r}")
             ai_mesh_code = generate_blender_code_ai(instruction)
             if ai_mesh_code and len(ai_mesh_code) > 100:
                 ai_mesh_code = sanitize_blender_code(ai_mesh_code, allow_save=False)
-                # Wrap with studio environment (lights + camera + scene clear + helpers)
                 full_script = (
                     _studio_environment_and_helpers_code(cam_target_z=1.2, cam_dist=4.5)
                     + "\n# ── AI-Generated Mesh Code ────────────────────────────────────────\n"
@@ -1558,12 +1537,34 @@ def build_pro_blender_script(instruction: str) -> str:
         except Exception as ai_err:
             try:
                 from loguru import logger as _logger
-                _logger.warning(f"[Blender AI] Brain failed ({ai_err!r}), falling back to sculpture")
+                _logger.warning(f"[Blender AI] Brain failed ({ai_err!r}), falling back to static template")
             except Exception:
                 pass
-        # Static fallback
-        clean_prompt = re.sub(r'[\r\n"\\\']+', ' ', instruction).strip()
-        return _generate_fallback_sculpture(clean_prompt).strip()
+
+    # Deterministic offline / failure fallback templates
+    model_type = detect_model_type(instruction)
+    if model_type == "gaming_world":
+        return _generate_gaming_world().strip()
+    elif model_type == "building":
+        return _generate_building().strip()
+    elif model_type == "coffee_cup":
+        return _generate_coffee_cup().strip()
+    elif model_type == "wine_glass":
+        return _generate_wine_glass().strip()
+    elif model_type == "donut":
+        return _generate_donut().strip()
+    elif model_type == "furniture":
+        return _generate_furniture().strip()
+    elif model_type == "weapon":
+        return _generate_weapon().strip()
+    elif model_type == "landscape":
+        return _generate_landscape().strip()
+    elif model_type == "vase":
+        return _generate_vase().strip()
+    elif model_type == "crystal":
+        return _generate_crystal().strip()
+    clean_prompt = re.sub(r'[\r\n"\\\']+', ' ', instruction).strip()
+    return _generate_fallback_sculpture(clean_prompt).strip()
 
 
 # Re-export animation API cleanly from blender_generator for caller convenience
