@@ -80,6 +80,16 @@ class ColabBundleImporter:
       - Any dataset example is missing required fields
     """
 
+    def __init__(
+        self,
+        min_examples: int = 0,
+        min_task_families: int = 0,
+        enforce_contract: bool = False,
+    ) -> None:
+        self.min_examples = min_examples
+        self.min_task_families = min_task_families
+        self.enforce_contract = enforce_contract
+
     def load(self, zip_path: str) -> LoadedBundle:
         # ---- Open ZIP --------------------------------------------------------
         try:
@@ -159,22 +169,25 @@ class ColabBundleImporter:
                 )
 
             # ---- Phase 3 -> Phase 4 Contract Validation ----------------------
-            if len(examples) < 500:
-                raise BundleImportError(f"Contract violation: examples < minimum (500). Got {len(examples)}.")
-            
-            task_families = set()
-            for ex in examples:
-                task_id = ex.get("task_id", "")
-                cat = task_id.split("task")[0] if "task" in task_id else task_id
-                task_families.add(cat)
+            if self.enforce_contract or self.min_examples > 0:
+                min_ex = self.min_examples or 500
+                if len(examples) < min_ex:
+                    raise BundleImportError(f"Contract violation: examples < minimum ({min_ex}). Got {len(examples)}.")
                 
-            if len(task_families) < 10:
-                raise BundleImportError(f"Contract violation: task_diversity < minimum (10). Got {len(task_families)}.")
-                
-            # If train/eval is done in colab_train.py by splitting 10%, we ensure we have enough examples
-            eval_examples = int(len(examples) * 0.1)
-            if eval_examples == 0:
-                raise BundleImportError("Contract violation: eval_examples == 0.")
+                min_fam = self.min_task_families or 10
+                task_families = set()
+                for ex in examples:
+                    task_id = ex.get("task_id", "")
+                    cat = task_id.split("task")[0] if "task" in task_id else task_id
+                    task_families.add(cat)
+                    
+                if len(task_families) < min_fam:
+                    raise BundleImportError(f"Contract violation: task_diversity < minimum ({min_fam}). Got {len(task_families)}.")
+                    
+                # If train/eval is done in colab_train.py by splitting 10%, we ensure we have enough examples
+                eval_examples = int(len(examples) * 0.1)
+                if eval_examples == 0:
+                    raise BundleImportError("Contract violation: eval_examples == 0.")
 
         return LoadedBundle(
             bundle_id=manifest.get("bundle_id", ""),

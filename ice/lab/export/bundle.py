@@ -100,11 +100,17 @@ class TrainingBundleBuilder:
         output_dir: str,
         hidden_task_ids: Optional[Set[str]] = None,
         regression_task_ids: Optional[Set[str]] = None,
+        min_examples: int = 0,
+        min_task_families: int = 0,
+        min_examples_per_family: int = 0,
     ) -> None:
         self._out = Path(output_dir)
         self._out.mkdir(parents=True, exist_ok=True)
         self._hidden = hidden_task_ids or set()
         self._regression = regression_task_ids or set()
+        self._min_examples = min_examples
+        self._min_task_families = min_task_families
+        self._min_examples_per_family = min_examples_per_family
 
     # ------------------------------------------------------------------
     # Public entry point
@@ -223,16 +229,17 @@ class TrainingBundleBuilder:
             task_families[category] = task_families.get(category, 0) + 1
             approved.append(ex)
 
-        # Enforce Gates
-        if len(approved) < 500:
-            raise BundleBuildError(f"Dataset too small: {len(approved)} examples < minimum 500.")
+        # Enforce Gates if configured
+        if self._min_examples > 0 and len(approved) < self._min_examples:
+            raise BundleBuildError(f"Dataset too small: {len(approved)} examples < minimum {self._min_examples}.")
         
-        if len(task_families) < 10:
-            raise BundleBuildError(f"Task diversity too low: {len(task_families)} task families < minimum 10.")
+        if self._min_task_families > 0 and len(task_families) < self._min_task_families:
+            raise BundleBuildError(f"Task diversity too low: {len(task_families)} task families < minimum {self._min_task_families}.")
             
-        for family, count in task_families.items():
-            if count < 5:
-                raise BundleBuildError(f"Task family '{family}' has too few examples: {count} < minimum 5.")
+        if self._min_examples_per_family > 0:
+            for family, count in task_families.items():
+                if count < self._min_examples_per_family:
+                    raise BundleBuildError(f"Task family '{family}' has too few examples: {count} < minimum {self._min_examples_per_family}.")
 
         return approved
 

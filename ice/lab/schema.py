@@ -41,9 +41,18 @@ class Action:
 
 @dataclass
 class ActionResult:
-    status: str
+    status: str = "SUCCESS"
     message: str = ""
     extra: Dict[str, Any] = field(default_factory=dict)
+    success: bool = True
+    output: Any = None
+    error: Optional[str] = None
+
+    def __post_init__(self):
+        if not self.success and self.status == "SUCCESS":
+            self.status = "FAILURE"
+        if self.error and not self.message:
+            self.message = str(self.error)
 
 @dataclass
 class FailureTaxonomy:
