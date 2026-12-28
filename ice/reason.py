@@ -1051,9 +1051,22 @@ def decide(
         f"{recall_text}"
     )
 
-        # ── Specialist Intent Pre-Processor ─────────────────────────────────────
+    # ── Specialist Intent Pre-Processor ─────────────────────────────────────
     # Deterministic high-speed router for WhatsApp, Google Calendar MCP, Gmail MCP,
     # and Windows System controls. Runs in 0ms, completely offline, zero hallucination.
+    # Strip injected Reflexion/Advisory memory blocks so they never hijack routing or titles.
+    clean_instruction = re.sub(
+        r"\s*\[REFLEXION MEMORY:.*?\[END REFLEXION MEMORY\]",
+        "",
+        clean_instruction,
+        flags=re.DOTALL | re.IGNORECASE,
+    )
+    clean_instruction = re.sub(
+        r"\s*\[Advisory memory[^\]]*\]",
+        "",
+        clean_instruction,
+        flags=re.DOTALL | re.IGNORECASE,
+    ).strip()
     _instr_check = clean_instruction.lower()
 
     # A. WhatsApp Intent
@@ -1203,7 +1216,7 @@ def decide(
                 m_search = re.search(r'(?:search\s+for|find)\s+(.+?)\s+(?:on|in)\s+(?:my\s+|google\s+)?drive', clean_instruction, re.I)
                 q_drive = m_search.group(1).strip(" '\"") if m_search else None
                 if not q_drive:
-                    m_search2 = re.search(r'(?:search\s+(?:files\s+on\s+)?(?:my\s+|google\s+)?drive\s+(?:for\s+)?|find\s+files\s+on\s+(?:my\s+|google\s+)?drive\s+(?:for\s+)?)\s*(.+)', clean_instruction, re.I)
+                    m_search2 = re.search(r'(?:search\s+(?:files\s+on\s+)?(?:my\s+)?(?:google\s+)?drive\s+(?:for\s+)?|find\s+files\s+on\s+(?:my\s+)?(?:google\s+)?drive\s+(?:for\s+)?)\s*(.+)', clean_instruction, re.I)
                     if m_search2:
                         q_drive = m_search2.group(1).strip(" '\"")
                 if q_drive:
@@ -1310,7 +1323,7 @@ def decide(
             # 5. Slides Create Presentation
             if any(w in _instr_check for w in ("presentation", "slide", "slides", "powerpoint")) and any(w in _instr_check for w in ("create", "make", "new", "add")):
                 slide_title = None
-                m_p1 = re.search(r'(?:create|make|new|add)\s+(?:a\s+)?(?:google\s+)?(?:presentation|slide|slides)\s+(?:named|called|title[d]?)\s+(.+)', clean_instruction, re.I)
+                m_p1 = re.search(r'(?:create|make|new|add)\s+(?:a\s+)?(?:google\s+)?(?:presentation|slide|slides)(?:\s+presentation)?\s+(?:named|called|title[d]?)\s+(.+)', clean_instruction, re.I)
                 if m_p1:
                     slide_title = m_p1.group(1).strip(" '\"")
                     slide_title = re.sub(r'\s+(?:in|on)\s+google\s+slides?$', '', slide_title, flags=re.I).strip(" '\"")
