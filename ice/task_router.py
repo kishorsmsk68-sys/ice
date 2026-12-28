@@ -105,8 +105,7 @@ def try_studio_pipeline(agent: Any, command: str) -> bool:
             pass
 
     logger.info(f"[StudioPipeline] {msg}")
-    agent._ui.emit("chat", msg)
-    agent._ui.emit("done", True)
+    _emit_and_speak(agent, msg)
     return True
 
 

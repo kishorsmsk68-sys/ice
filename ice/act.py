@@ -956,7 +956,7 @@ def _find_blender_exe() -> tuple[str, str] | None:
 
     # 2. Microsoft Store / MSIX installer: blender-launcher.exe in WindowsApps alias dir
     store_dir = os.path.join(
-        os.environ.get("LOCALAPPDATA", r"C:\Users\HP\AppData\Local"),
+        os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local")),
         r"Microsoft\WindowsApps"
     )
     launcher = os.path.join(store_dir, "blender-launcher.exe")

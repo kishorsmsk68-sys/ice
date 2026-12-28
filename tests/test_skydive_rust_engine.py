@@ -144,16 +144,17 @@ def test_task_router_delete_confirmation_hook(tmp_path):
             self.prompts.append((action_key, question))
             return self._approve
 
-    denied_agent = _FakeAgent(approve=False)
-    assert try_skydive_fast_path(denied_agent, f"delete file {target}") is True
-    assert target.exists()
-    assert denied_agent.prompts[0][0] == "fs_delete"
-    assert any("Cancelled deleting" in str(p) for k, p in denied_agent._ui.events if k == "chat")
+    with patch("ice.speak.say"):
+        denied_agent = _FakeAgent(approve=False)
+        assert try_skydive_fast_path(denied_agent, f"delete file {target}") is True
+        assert target.exists()
+        assert denied_agent.prompts[0][0] == "fs_delete"
+        assert any("Cancelled deleting" in str(p) for k, p in denied_agent._ui.events if k == "chat")
 
-    approved_agent = _FakeAgent(approve=True)
-    assert try_skydive_fast_path(approved_agent, f"delete file {target}") is True
-    assert not target.exists()
-    assert any("Deleted " in str(p) for k, p in approved_agent._ui.events if k == "chat")
+        approved_agent = _FakeAgent(approve=True)
+        assert try_skydive_fast_path(approved_agent, f"delete file {target}") is True
+        assert not target.exists()
+        assert any("Deleted " in str(p) for k, p in approved_agent._ui.events if k == "chat")
 
 
 def test_edge_gemma_keep_alive_and_routing_guard(monkeypatch):

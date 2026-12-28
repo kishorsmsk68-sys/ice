@@ -32,7 +32,7 @@ from typing import Any, Dict, List, Optional
 from loguru import logger
 
 
-_CHECKPOINT_DIR = Path(os.environ.get("ICE_CHECKPOINT_DIR", r"C:\Users\HP\.ice\checkpoints"))
+_CHECKPOINT_DIR = Path(os.environ.get("ICE_CHECKPOINT_DIR", str(Path.home() / ".ice" / "checkpoints")))
 
 
 @dataclass

@@ -19,6 +19,7 @@ Key Properties:
 from __future__ import annotations
 
 import time
+from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 from loguru import logger
 
@@ -504,6 +505,19 @@ class Executive:
                         say(auth_msg)
                         return False
 
+                # Fast-fail when Blender is not installed so executive doesn't loop 30x
+                if action.action_type in ("run_blender_script", "run_blender_animation"):
+                    _out_low = str(output or "").lower()
+                    if "blender not found" in _out_low:
+                        b_msg = "Blender is not installed on this PC, so I saved the script instead of running it."
+                        logger.warning(f"[Executive] {b_msg}")
+                        self.sm.fail_goal(b_msg)
+                        if ui_emit_cb:
+                            ui_emit_cb("chat", b_msg)
+                            ui_emit_cb("done", True)
+                        say(b_msg)
+                        return False
+
                 failure_class = self.recovery.classify_failure(action, verification, post_snapshot)
                 rec_type, rec_params = self.recovery.plan_recovery(failure_class, action, post_snapshot)
                 logger.warning(f"[Executive] Action failed ({failure_class.value}). Recovery: {rec_type}")
@@ -556,7 +570,7 @@ class Executive:
                 return KernelAction(
                     level=ActionLevel.PRIMITIVE,
                     action_type="screenshot",
-                    params={"path": r"C:\Users\HP\.ice\cache\current_screen.png"},
+                    params={"path": str(Path.home() / ".ice" / "cache" / "current_screen.png")},
                     thought="Executing screenshot capture.",
                     bound_state_version=snapshot.version,
                 )

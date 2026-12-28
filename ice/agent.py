@@ -1875,12 +1875,15 @@ class Agent:
             # and the user says an unrelated, full standalone command (e.g., "Create a 3D low-poly coffee cup in Blender")
             if original.startswith("handle ") and any(src in original.lower() for src in ("gmail", "whatsapp", "email", "mail")):
                 # Check if user reply is accepting the prompt ('read the mail', 'read it', 'yes', 'open it', etc.)
-                is_affirmative = bool(re.search(
+                # Only treat short replies (<=4 words) like "yes", "read it", "open it" as accepting
+                # the notification — never hijack full commands like "open youtube, gemini, ...".
+                is_short_reply = len(value.split()) <= 4
+                is_affirmative = is_short_reply and bool(re.search(
                     r"\b(yes|read|read it|show|open|open it|check|check it|reply|sure|yeah|yep|proceed|ok|okay|please|go ahead|do it)\b",
                     value,
                     re.IGNORECASE,
                 ))
-                is_negative = bool(re.search(
+                is_negative = is_short_reply and bool(re.search(
                     r"\b(no|ignore|dismiss|skip|don't|dont|never mind|nevermind)\b",
                     value,
                     re.IGNORECASE,
