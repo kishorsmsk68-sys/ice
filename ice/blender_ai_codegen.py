@@ -441,6 +441,11 @@ scene = bpy.context.scene
 scene.frame_start = 1
 scene.frame_end = 120
 scene.render.fps = 24
+# Provide a default Camera so scripts referencing bpy.data.objects['Camera'] or scene.camera validate cleanly
+_val_cam_data = bpy.data.cameras.new("Camera")
+_val_cam_obj = bpy.data.objects.new("Camera", _val_cam_data)
+bpy.context.collection.objects.link(_val_cam_obj)
+scene.camera = _val_cam_obj
 
 def create_pbr_material(name, base_color, roughness=0.3, metallic=0.0, specular=0.5,
                         coat=0.0, coat_roughness=0.05, subsurface=0.0, transmission=0.0,
@@ -457,6 +462,12 @@ def create_pbr_material(name, base_color, roughness=0.3, metallic=0.0, specular=
         if isinstance(aliases, str): aliases = [aliases]
         for a in aliases:
             if a in bsdf.inputs:
+                cur = bsdf.inputs[a].default_value
+                if isinstance(val, (tuple, list)) and hasattr(cur, "__len__"):
+                    if len(cur) == 4 and len(val) == 3:
+                        val = (val[0], val[1], val[2], 1.0)
+                    elif len(cur) == 3 and len(val) == 4:
+                        val = (val[0], val[1], val[2])
                 bsdf.inputs[a].default_value = val
                 return True
         return False
@@ -734,7 +745,9 @@ def _fetch_code_from_ai(system_prompt: str, user_msg: str) -> Optional[str]:
             logger.debug(f"[Blender AI] Gemini returned {len(code)} chars")
             return code
     except Exception as exc:
-        logger.warning(f"[Blender AI] Gemini failed: {exc!r} — trying OpenRouter")
+        safe_err = re.sub(r"(?i)(key=)[A-Za-z0-9_-]+", r"\1[REDACTED]", repr(exc))
+        safe_err = re.sub(r"AIza[A-Za-z0-9_-]{20,}", "[REDACTED]", safe_err)
+        logger.warning(f"[Blender AI] Gemini failed: {safe_err} — trying OpenRouter")
 
     try:
         logger.debug("[Blender AI] Trying OpenRouter fallback")

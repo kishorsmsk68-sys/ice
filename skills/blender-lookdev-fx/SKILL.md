@@ -21,9 +21,13 @@ Use alongside `blender-3d-studio` whenever a 3D prompt calls for realism, water,
 - Add a bounded volume cube covering the scene (preferred over unbounded world volume so distant lights don't turn black) with a `ShaderNodeVolumeScatter` (`Density = 0.004..0.025`, `Anisotropy = 0.5..0.75`) linked to `Material Output.inputs["Volume"]`.
 - Pair with a strong directional `SUN` or narrow-angle `SPOT` key light + cooler rim light to produce crisp god rays.
 
-## 5. Emissive Bloom (Blender 4.2+ / 5.3 Compositor)
-- Legacy EEVEE `use_bloom` was removed in Blender 4.2+/5.x. Drive glowing parts via `Emission Color` + `Emission Strength = 4.0..20.0`, and enable the compositor with `CompositorNodeGlare` (`glare_type = 'FOG_GLOW'`, `threshold = 1.0`, `mix = 0.0`, `size = 7`) — guard socket/property names with `try/except`.
+## 5. Emissive Bloom (Blender 4.2+ / 5.3 Safe)
+- Legacy EEVEE `use_bloom` was removed in Blender 4.2+/5.x, and `scene.node_tree` was removed in Blender 5.3 (`scene.compositing_node_group` replaced it).
+- Drive glowing parts via `Emission Color` (**4-tuple RGBA** `(r, g, b, 1.0)`) + `Emission Strength = 4.0..20.0`.
+- Only configure `CompositorNodeGlare` (`glare_type = 'FOG_GLOW'`, `threshold = 1.0`, `mix = 0.0`, `size = 7`) inside a `try/except` guarding `nt = getattr(scene, "node_tree", None)` so Blender 5.3 never crashes.
 
-## 6. Color Grading (AgX + Color Balance)
+## 6. Color Grading (AgX + Camera Safety)
+- Always pass **4-tuple RGBA `(r, g, b, 1.0)`** for `Base Color`, `Emission Color`, and tints (never 3-tuples!).
+- Never assume `bpy.data.objects["Camera"]` exists — use `scene.camera` or create a new camera object.
 - Set `scene.view_settings.view_transform = 'AgX'` (fallback `'Filmic'`), `look = 'AgX - Medium High Contrast'` (wrapped in `try/except`), `exposure = 0.0..0.4`, `gamma = 1.0`.
-- For cinematic tinting, add a compositor `CompositorNodeColorBalance` node (subtle cool shadows / warm highlights via `lift`, `gamma`, `gain` 3-tuples, wrapped in `try/except`).
+- For compositor `CompositorNodeColorBalance`, wrap inside `try/except` and guard `getattr(scene, "node_tree", None)`.

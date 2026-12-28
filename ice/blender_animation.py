@@ -112,7 +112,8 @@ if hasattr(scene, 'eevee'):
 def create_pbr_material(name, base_color, roughness=0.3, metallic=0.0,
                         specular=0.5, coat=0.0, coat_roughness=0.05,
                         subsurface=0.0, transmission=0.0, ior=1.45,
-                        emission=None, emission_strength=1.0):
+                        emission=None, emission_strength=1.0,
+                        bump_scale=0.0, bump_strength=0.1):
     mat = bpy.data.materials.new(name=name)
     if getattr(bpy.app, "version", (4, 0, 0)) < (5, 0, 0) and hasattr(mat, "use_nodes") and not mat.use_nodes:
         mat.use_nodes = True
@@ -124,6 +125,12 @@ def create_pbr_material(name, base_color, roughness=0.3, metallic=0.0,
         if isinstance(aliases, str): aliases = [aliases]
         for a in aliases:
             if a in bsdf.inputs:
+                cur = bsdf.inputs[a].default_value
+                if isinstance(val, (tuple, list)) and hasattr(cur, "__len__"):
+                    if len(cur) == 4 and len(val) == 3:
+                        val = (val[0], val[1], val[2], 1.0)
+                    elif len(cur) == 3 and len(val) == 4:
+                        val = (val[0], val[1], val[2])
                 bsdf.inputs[a].default_value = val
                 return True
         return False
@@ -139,6 +146,13 @@ def create_pbr_material(name, base_color, roughness=0.3, metallic=0.0,
     if emission:
         _set(["Emission Color", "Emission"], emission)
         _set("Emission Strength", emission_strength)
+    if bump_scale > 0.0:
+        tex = nodes.new(type='ShaderNodeTexNoise')
+        tex.inputs['Scale'].default_value = bump_scale
+        bmp = nodes.new(type='ShaderNodeBump')
+        bmp.inputs['Strength'].default_value = bump_strength
+        links.new(tex.outputs['Fac'], bmp.inputs['Height'])
+        links.new(bmp.outputs['Normal'], bsdf.inputs['Normal'])
     return mat
 
 def assign_material(obj, mat):
@@ -989,7 +1003,7 @@ def generate_blender_animation(
     enable_rigidbody: bool = False,
     enable_particles: bool = False,
     enable_cloth: bool = False,
-    use_ai: bool = False,
+    use_ai: bool = True,
 ) -> dict[str, Any]:
     """
     High-level entry point: build, save `.blend`, optionally render, and/or open Blender GUI.
