@@ -27,6 +27,7 @@ Supported actions:
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import subprocess
 import time
 import webbrowser
@@ -972,6 +973,8 @@ def _find_blender_exe() -> tuple[str, str] | None:
 
     # 4. Traditional install paths
     for pattern in [
+        r"D:\Blender\blender.exe",
+        r"D:\Blender\*\blender.exe",
         r"D:\Blender Foundation\*\blender.exe",
         r"D:\Blender Foundation\*\blender-launcher.exe",
         r"C:\Program Files\Blender Foundation\*\blender.exe",

@@ -46,8 +46,10 @@ def _build_blender_candidates() -> list[str]:
     except Exception:
         pass
 
-    # 2. Glob scan D:\ and C:\ Blender Foundation, sorted descending so newest is first
+    # 2. Glob scan D:\ and C:\ Blender install dirs, sorted descending so newest is first
     for pattern in (
+        r"D:\Blender\blender.exe",
+        r"D:\Blender\*\blender.exe",
         r"D:\Blender Foundation\Blender *\blender.exe",
         r"C:\Program Files\Blender Foundation\Blender *\blender.exe",
         r"C:\Program Files (x86)\Blender Foundation\Blender *\blender.exe",
