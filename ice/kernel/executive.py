@@ -491,6 +491,19 @@ class Executive:
                 except Exception as exc:
                     logger.debug(f"[Executive] Reflexion hook error: {exc}")
 
+                # Fast-fail on OAuth / auth errors so MCP doesn't loop 5x and hit cooldown
+                if action.action_type == "mcp_call":
+                    _out_low = str(output or "").lower()
+                    if any(k in _out_low for k in ("invalid_grant", "token has been expired", "revoked", "unauthorized")):
+                        auth_msg = "Google authentication expired. Please re-authorize Google Workspace and try again."
+                        logger.error(f"[Executive] Auth error on mcp_call — aborting retries: {auth_msg}")
+                        self.sm.fail_goal(auth_msg)
+                        if ui_emit_cb:
+                            ui_emit_cb("chat", auth_msg)
+                            ui_emit_cb("done", True)
+                        say(auth_msg)
+                        return False
+
                 failure_class = self.recovery.classify_failure(action, verification, post_snapshot)
                 rec_type, rec_params = self.recovery.plan_recovery(failure_class, action, post_snapshot)
                 logger.warning(f"[Executive] Action failed ({failure_class.value}). Recovery: {rec_type}")

@@ -1101,8 +1101,8 @@ def decide(
 
             # Check if this is an event CREATION / SCHEDULING intent
             is_create = any(w in _instr_check for w in (
-                "create", "make a", "make an", "make", "add", "new event", "schedule a",
-                "schedule an", "schedule event", "scheule", "set up", "book", "remind me to", "reminder"
+                "create", "make a", "make an", "make", "add", "new event", "schedule",
+                "shedule", "scheule", "scedule", "set up", "book", "remind me to", "reminder",
             )) and not any(w in _instr_check for w in ("what is", "what are", "show", "list", "check my", "read my", "view my"))
 
             if is_create:
