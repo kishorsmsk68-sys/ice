@@ -1852,14 +1852,14 @@ class Agent:
                     "no", "cancel", "stop", "abort", "nope", "n",
                     "don't", "do not", "never mind", "nevermind",
                 }:
-                    logger.info("[Context] Action cancelled cleanly: %r (answered %r)", original, value)
+                    logger.info("[Context] Action cancelled cleanly: {!r} (answered {!r})", original, value)
                     msg = "Understood, sir. Action cancelled."
                     self._ui.emit("chat", msg)
                     say(msg)
                     self._floating_ui.restore_after_task(msg)
                     return None
                 else:
-                    logger.info("[Context] Action cancelled due to unrecognized reply: %r (answered %r)", original, value)
+                    logger.info("[Context] Action cancelled due to unrecognized reply: {!r} (answered {!r})", original, value)
                     msg = "Understood, sir. Action cancelled."
                     self._ui.emit("chat", msg)
                     say(msg)
@@ -1910,13 +1910,13 @@ class Agent:
                     else:
                         target_cmd = f"read {original}"
 
-                    logger.info("[Context] Notification accepted affirmatively (%r) -> mapped directly to task: %r", value, target_cmd)
+                    logger.info("[Context] Notification accepted affirmatively ({!r}) -> mapped directly to task: {!r}", value, target_cmd)
                     self._ui.emit("context", {"original": original, "answer": value, "mapped": target_cmd})
                     return target_cmd
                 else:
                     # The user ignored the notification and issued a brand new command!
                     # Discard the notification prompt and execute the user's fresh command directly.
-                    logger.info("[Context] User issued fresh task instead of notification answer: %r", value)
+                    logger.info("[Context] User issued fresh task instead of notification answer: {!r}", value)
                     return value
 
             # If the original command was an ambiguous volume command and user replies with a number/level
@@ -1942,7 +1942,7 @@ class Agent:
                 )
             else:
                 merged = f"{original}. Additional user context: {value}"
-            logger.info("[Context] Clarification merged into task: %r", merged)
+            logger.info("[Context] Clarification merged into task: {!r}", merged)
             self._ui.emit("context", {"original": original, "answer": value})
             return merged
 
@@ -1963,7 +1963,7 @@ class Agent:
             "question": question,
             "is_confirmation": is_conf,
         }
-        logger.info("[Context] Asking for missing task context: %r", question)
+        logger.info("[Context] Asking for missing task context: {!r}", question)
         self._ui.emit("chat", question)
         say(question)
         self._floating_ui.restore_after_task(question)
@@ -2224,22 +2224,54 @@ class Agent:
 
     @staticmethod
     def _format_latest_email(world_state: WorldState) -> str | None:
-        """Convert the structured Gmail response into safe, concise speech."""
+        """Convert the structured Gmail response into a simple, natural spoken summary."""
         result = world_state.last_service_result
         if not isinstance(result, dict) or not result:
             return None
         headers = result.get("headers") or {}
         if not isinstance(headers, dict):
             headers = {}
-        sender = Agent._speech_clean(headers.get("From") or "an unknown sender", 160)
-        subject = Agent._speech_clean(headers.get("Subject") or "(no subject)", 180)
-        body = Agent._speech_clean(result.get("body") or result.get("snippet"), 240)
+        raw_from = str(headers.get("From") or "an unknown sender")
+        # Strip raw <email@domain.com> so speech says "Pinterest", not the full address
+        display_from = re.sub(r"<[^>]+>", "", raw_from).strip().strip('"')
+        if not display_from:
+            display_from = raw_from.split("@")[0].strip("<> \"") or "an unknown sender"
+        sender = Agent._speech_clean(display_from, 80)
+        subject = Agent._speech_clean(headers.get("Subject") or "(no subject)", 140)
+        raw_body = str(result.get("body") or result.get("snippet") or "")
+        # Strip HTML tags, URLs, and common email footer boilerplate
+        cleaned_body = re.sub(r"<[^>]+>", " ", raw_body)
+        cleaned_body = re.sub(r"https?://\S+", " ", cleaned_body)
+        cleaned_body = re.sub(
+            r"(?i)\b(unsubscribe|view in browser|manage preferences|privacy policy|copyright \d{4})\b.*",
+            " ",
+            cleaned_body,
+        )
+        body = Agent._speech_clean(cleaned_body, 320)
+
+        # Try fast local Gemma 4 E2B for a natural 1-sentence summary (if Ollama is running)
         if body:
-            sentences = re.split(r"(?<=[.!?])\s+", body, maxsplit=1)
-            if len(sentences) > 1 and len(sentences[0]) >= 30:
-                body = sentences[0]
-            return f"Your latest email is from {sender}. Subject: {subject}. Preview: {body}"
-        return f"Your latest email is from {sender}. Subject: {subject}."
+            try:
+                from ice.skydive_engine import ask_gemma4_edge
+                summary = ask_gemma4_edge(
+                    f"Summarize this email in 1 simple spoken sentence (no links, no email addresses):\n"
+                    f"From: {sender}\nSubject: {subject}\nBody: {body}",
+                    fast_no_think=True,
+                    timeout_s=8.0,
+                )
+                summary = summary.strip()
+                if summary:
+                    return summary
+            except Exception:
+                pass
+
+        # Instant deterministic plain-English fallback
+        if body:
+            first = re.split(r"(?<=[.!?])\s+", body, maxsplit=1)[0].strip()
+            if len(first) > 140:
+                first = first[:140].rsplit(" ", 1)[0] + "..."
+            return f"You got an email from {sender} about {subject}. In short: {first}"
+        return f"You got an email from {sender} about {subject}."
 
     @staticmethod
     def _format_calendar_result(world_state: WorldState, command: str) -> str | None:

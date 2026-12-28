@@ -745,6 +745,10 @@ if _PYSIDE_OK:
             """Show notification card, wait for Open/Ignore decision."""
             self._cancel_auto_hide()
             self._slide_in()
+            self.show()
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
             card = ResponseCard(
                 f"🔔  {payload.get('action','New Notification')}\n\n{payload.get('reason','')}",
                 card_type="approval"
@@ -784,6 +788,10 @@ if _PYSIDE_OK:
             """Show approval card with visual timeout awareness, then wait for user decision."""
             self._cancel_auto_hide()
             self._slide_in()
+            self.show()
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
             card = ResponseCard(
                 f"⚠  Permission needed\n\n{payload.get('action','Action')}\n{payload.get('reason','')}",
                 card_type="approval"

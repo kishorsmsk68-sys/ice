@@ -193,3 +193,55 @@ def test_cloud_redact_dict_uses_rust_secret_redaction():
     assert "hf_ABCDEFGHIJKLMNOP" not in redacted["note"]
     assert redacted["api_key"] == "[REDACTED]"
     assert redacted["nested"][0] == "[REDACTED]"
+
+
+def test_open_renamed_file_memory_and_tts_speak(tmp_path):
+    from ice.agent import Agent
+    from ice.world_model import WorldState
+
+    f = tmp_path / "note.txt"
+    f2 = tmp_path / "note_renamed.txt"
+    handle_file_command(f"create file {f}")
+    handle_file_command(f"rename file {f} to note_renamed.txt")
+
+    opened = []
+    res = handle_file_command("open that file i renamed before", open_file_fn=lambda p: opened.append(p))
+    assert res is not None and res["ok"] is True
+    assert opened == [str(f2)]
+    assert format_file_result(res) == "Opened note_renamed.txt."
+
+    # Skydive multi-open emits AND speaks aloud via TTS
+    spoken = []
+
+    class _UI:
+        def __init__(self):
+            self.events = []
+
+        def emit(self, k, v):
+            self.events.append((k, v))
+
+    class _A:
+        _ui = _UI()
+
+    with patch("ice.skydive_engine.webbrowser.open_new_tab"), \
+         patch("ice.skydive_engine.os.startfile", create=True), \
+         patch("ice.speak.say", side_effect=lambda m: spoken.append(m)):
+        assert try_skydive_fast_path(_A(), "open youtube and calculator") is True
+    assert spoken and "youtube" in spoken[0].lower() and "calculator" in spoken[0].lower()
+
+    # Gmail summary strips email address, URLs, and unsubscribe boilerplate
+    ws = WorldState()
+    ws.last_service_result = {
+        "headers": {
+            "From": "Pinterest <recommendations@discover.pinterest.com>",
+            "Subject": "New design ideas for you",
+        },
+        "body": "We picked 10 fresh design ideas based on your boards. https://pinterest.com/track/123 Unsubscribe anytime.",
+    }
+    with patch("ice.skydive_engine.ask_gemma4_edge", side_effect=RuntimeError("offline")):
+        summary = Agent._format_latest_email(ws)
+    assert summary is not None
+    assert "recommendations@discover.pinterest.com" not in summary
+    assert "https://" not in summary
+    assert "unsubscribe" not in summary.lower()
+    assert "Pinterest" in summary and "New design ideas" in summary

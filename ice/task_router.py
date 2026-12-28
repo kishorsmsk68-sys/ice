@@ -110,6 +110,23 @@ def try_studio_pipeline(agent: Any, command: str) -> bool:
     return True
 
 
+def _emit_and_speak(agent: Any, msg: str) -> None:
+    """Emit message to UI chat, speak it aloud via TTS, and mark task done."""
+    agent._ui.emit("chat", msg)
+    try:
+        ws = getattr(agent, "world_state", None)
+        if ws is not None:
+            ws.last_speech = msg
+    except Exception:
+        pass
+    try:
+        from ice.speak import say
+        say(msg)
+    except Exception:
+        pass
+    agent._ui.emit("done", True)
+
+
 def try_skydive_fast_path(agent: Any, command: str) -> bool:
     """Handle multi-app opening, native Rust File Explorer ops, and explicit Edge Gemma queries."""
     from ice.skydive_engine import (
@@ -120,14 +137,13 @@ def try_skydive_fast_path(agent: Any, command: str) -> bool:
         try_edge_gemma_query,
     )
 
-    # 1. Native Rust File Explorer operations (list/create/find/rename/move/safe-delete)
+    # 1. Native Rust File Explorer operations (list/create/find/open/rename/move/safe-delete)
     try:
         fs_res = handle_file_command(command, confirm_delete=False)
     except OSError as exc:
         msg = f"File Explorer error: {exc}"
         logger.warning(f"[SkydiveFS] {msg}")
-        agent._ui.emit("chat", msg)
-        agent._ui.emit("done", True)
+        _emit_and_speak(agent, msg)
         return True
 
     if fs_res is not None:
@@ -151,8 +167,7 @@ def try_skydive_fast_path(agent: Any, command: str) -> bool:
                     fs_res = {**fs_res, "message": f"Cancelled deleting '{target}'."}
         msg = format_file_result(fs_res)
         logger.info(f"[SkydiveFS] {msg}")
-        agent._ui.emit("chat", msg)
-        agent._ui.emit("done", True)
+        _emit_and_speak(agent, msg)
         return True
 
     # 2. Multi-app / multi-tab open commands ("open youtube, gemini, chatgpt and calculator and notepad")
@@ -162,20 +177,19 @@ def try_skydive_fast_path(agent: Any, command: str) -> bool:
         if len(parts) >= 2:
             res = execute_multi_open(command)
             if res["opened"]:
-                msg = f"Opened {len(res['opened'])} items: {', '.join(res['opened'])}"
+                labels = [item.split(":", 1)[-1] for item in res["opened"]]
+                msg = f"Opened {', '.join(labels)}."
                 if res["skipped"]:
-                    msg += f" (skipped: {', '.join(res['skipped'])})"
+                    msg += f" Skipped {', '.join(res['skipped'])}."
                 logger.info(f"[SkydiveMultiOpen] {msg}")
-                agent._ui.emit("chat", msg)
-                agent._ui.emit("done", True)
+                _emit_and_speak(agent, msg)
                 return True
 
     # 3. Explicit local Edge Gemma 4 queries ("ask gemma ...", "describe image <path>")
     edge_reply = try_edge_gemma_query(command)
     if edge_reply is not None:
         logger.info(f"[SkydiveEdge] {edge_reply[:120]}")
-        agent._ui.emit("chat", edge_reply)
-        agent._ui.emit("done", True)
+        _emit_and_speak(agent, edge_reply)
         return True
     return False
 

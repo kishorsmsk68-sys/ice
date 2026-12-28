@@ -91,10 +91,68 @@ def execute_multi_open(
     return {"sub_commands": sub_cmds, "opened": opened, "skipped": skipped}
 
 
-def handle_file_command(command: str, *, confirm_delete: bool = False) -> Optional[Dict[str, Any]]:
-    """Run native Rust File Explorer commands (list, find, create, rename/move, safe delete)."""
+_last_file_path: Optional[str] = None
+
+
+def set_last_file_path(path: Optional[str]) -> None:
+    global _last_file_path
+    _last_file_path = str(path) if path else None
+
+
+def get_last_file_path() -> Optional[str]:
+    return _last_file_path
+
+
+def _open_local_file(path_str: str) -> Dict[str, Any]:
+    target = Path(path_str)
+    if not target.exists():
+        return {"action": "open_file", "path": path_str, "ok": False, "message": f"File not found: {path_str}"}
+    if os.name == "nt":
+        os.startfile(str(target))  # type: ignore[attr-defined]
+    set_last_file_path(str(target))
+    return {"action": "open_file", "path": str(target), "ok": True}
+
+
+def handle_file_command(
+    command: str,
+    *,
+    confirm_delete: bool = False,
+    open_file_fn: Optional[Callable[[str], Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Run native Rust File Explorer commands (list, find, open, create, rename/move, safe delete)."""
     low = (command or "").strip()
     llow = low.lower()
+
+    # Open explicit local file path: "open that D:\ice\tmp_e2e_renamed.txt"
+    m_open_path = re.match(
+        r"^(?:open|launch|view)\s+(?:the\s+|that\s+|this\s+)?(?:file\s+)?\"?([a-zA-Z]:[\\/][^\r\n\"]+)\"?$",
+        low,
+        re.IGNORECASE,
+    )
+    if m_open_path:
+        path = m_open_path.group(1).strip().strip('"')
+        if open_file_fn is not None:
+            open_file_fn(path)
+            set_last_file_path(path)
+            return {"action": "open_file", "path": path, "ok": True}
+        return _open_local_file(path)
+
+    # Open recently created/renamed file: "open that file i renamed before"
+    if re.match(
+        r"^(?:open|launch|view|show)\s+(?:that|the|my)\s+(?:(?:renamed|last|previous|recent|created|new)\s+)?file(?:\s+(?:i|we)\s+(?:just\s+)?(?:renamed|created|made|moved)(?:\s+before|\s+earlier)?)?$",
+        llow.strip(" .!?"),
+    ):
+        if _last_file_path:
+            if open_file_fn is not None:
+                open_file_fn(_last_file_path)
+                return {"action": "open_file", "path": _last_file_path, "ok": True}
+            return _open_local_file(_last_file_path)
+        return {
+            "action": "open_file",
+            "path": "",
+            "ok": False,
+            "message": "I don't remember a recently created or renamed file yet.",
+        }
 
     try:
         import ice_core
@@ -120,6 +178,8 @@ def handle_file_command(command: str, *, confirm_delete: bool = False) -> Option
     if m_mkfile:
         path = m_mkfile.group(1).strip().strip('"')
         ok = ice_core.fs_create_file(path, "")
+        if ok:
+            set_last_file_path(path)
         return {"action": "create_file", "path": path, "ok": ok}
 
     # Rename / move: "rename D:\ice\a.txt to b.txt" or "move file D:\ice\a.txt to D:\ice\sub\a.txt"
@@ -136,6 +196,8 @@ def handle_file_command(command: str, *, confirm_delete: bool = False) -> Option
             dst_path = Path(src).parent / raw_dst
         dst = str(dst_path)
         ok = ice_core.fs_rename_or_move(src, dst)
+        if ok:
+            set_last_file_path(dst)
         return {"action": "rename_or_move", "src": src, "dst": dst, "ok": ok}
 
     # Safe delete (Freefall guardrail): "delete file D:\ice\note.txt"
@@ -143,6 +205,8 @@ def handle_file_command(command: str, *, confirm_delete: bool = False) -> Option
     if m_del:
         path = m_del.group(1).strip().strip('"')
         ok, msg = ice_core.fs_safe_delete(path, confirm_delete)
+        if ok and _last_file_path and Path(path) == Path(_last_file_path):
+            set_last_file_path(None)
         return {"action": "safe_delete", "path": path, "ok": ok, "message": msg}
 
     # Search files: "find files named report in D:\ice"
@@ -158,6 +222,10 @@ def handle_file_command(command: str, *, confirm_delete: bool = False) -> Option
 def format_file_result(res: Dict[str, Any]) -> str:
     """Format a `handle_file_command` result into concise, TTS-friendly text."""
     action = res.get("action", "")
+    if action == "open_file":
+        if res.get("ok"):
+            return f"Opened {Path(res.get('path', '')).name}."
+        return str(res.get("message") or f"Could not open {res.get('path', '')}.")
     if action == "list_dir":
         entries = res.get("entries", [])
         count = res.get("count", len(entries))
