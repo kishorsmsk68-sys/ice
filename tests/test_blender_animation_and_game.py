@@ -415,3 +415,18 @@ function loop() { requestAnimationFrame(loop); }
         script = build_pro_blender_script("create a coffee cup in blender", use_ai=True)
     assert "procedural detail" in script
     assert "blender-3d-studio" in mock_b.call_args[0][0]
+
+    # Complex look-dev prompt MUST inject BOTH blender-3d-studio AND blender-lookdev-fx
+    fx_prompt = "realistic ocean with water refraction, volumetric fog, emissive bloom, subsurface scattering and color grading"
+    with patch("ice.blender_ai_codegen._fetch_code_from_ai", return_value=fake_bpy) as mock_fx, \
+         patch("ice.blender_ai_codegen._validate_blender_code", return_value=(True, "")):
+        build_pro_blender_script(fx_prompt, use_ai=True)
+    injected_fx = mock_fx.call_args[0][0]
+    assert "blender-3d-studio" in injected_fx
+    assert "blender-lookdev-fx" in injected_fx
+    assert "CompositorNodeGlare" in injected_fx
+    assert "AgX" in injected_fx
+
+    # Ensure unrelated skill queries route strictly to the right skill
+    assert reg.match("make a small space shooter game", top_k=1)[0].name == "ai-game-builder"
+    assert reg.match("build a threejs instanced forest scene", top_k=1)[0].name == "threejs-3d-modeling"

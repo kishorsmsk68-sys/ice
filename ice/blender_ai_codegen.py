@@ -765,9 +765,17 @@ def generate_blender_code_ai(object_description: str) -> str:
     system_prompt = _SYSTEM_PROMPT
     try:
         from ice.skills_loader import SkillRegistry
-        skill_ctx = SkillRegistry().build_active_prompt(f"blender 3d modeling {object_description}", top_k=1)
-        if skill_ctx:
+        reg = SkillRegistry()
+        # Always include blender-3d-studio; add blender-lookdev-fx whenever shading/FX terms appear
+        matched = reg.match(f"blender 3d modeling procedural {object_description}", top_k=2)
+        names = [s.name for s in matched]
+        if "blender-3d-studio" not in names and "blender-3d-studio" in reg._skills:
+            matched.insert(0, reg._skills["blender-3d-studio"])
+        matched = [s for s in matched if s.name in ("blender-3d-studio", "blender-lookdev-fx")][:2]
+        if matched:
+            skill_ctx = "\n\n".join(f"[ACTIVE SKILL: {s.name}]\n{s.body}" for s in matched)
             system_prompt = f"{system_prompt}\n\n{skill_ctx}"
+            logger.debug(f"[Blender AI] Active skills: {[s.name for s in matched]}")
     except Exception:
         pass
     user_msg = _USER_TEMPLATE.format(object_description=object_description)
@@ -830,9 +838,16 @@ def generate_blender_animation_ai(
     anim_sys = _ANIM_AI_SYSTEM_PROMPT
     try:
         from ice.skills_loader import SkillRegistry
-        skill_ctx = SkillRegistry().build_active_prompt(f"blender 3d animation {description}", top_k=1)
-        if skill_ctx:
+        reg = SkillRegistry()
+        matched = reg.match(f"blender 3d animation {description}", top_k=2)
+        names = [s.name for s in matched]
+        if "blender-3d-studio" not in names and "blender-3d-studio" in reg._skills:
+            matched.insert(0, reg._skills["blender-3d-studio"])
+        matched = [s for s in matched if s.name in ("blender-3d-studio", "blender-lookdev-fx")][:2]
+        if matched:
+            skill_ctx = "\n\n".join(f"[ACTIVE SKILL: {s.name}]\n{s.body}" for s in matched)
             anim_sys = f"{anim_sys}\n\n{skill_ctx}"
+            logger.debug(f"[BlenderAnim AI] Active skills: {[s.name for s in matched]}")
     except Exception:
         pass
     code = _fetch_code_from_ai(anim_sys, user_msg)
