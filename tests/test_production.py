@@ -1,4 +1,5 @@
 import json
+from unittest.mock import patch
 
 import pytest
 
@@ -15,12 +16,13 @@ def test_production_config_rejects_invalid_environment():
 
 def test_recovery_has_a_bounded_strategy_budget():
     runner = RecoveryWaterfall(max_strategies=1, max_duration_s=10, settle_time=0)
-    result = runner.recover(
-        WorldState(),
-        {"action": "type", "params": {"text": "hello"}},
-        {"action": "type hello", "expect_visual": "hello is visible"},
-        "type hello",
-    )
+    with patch.object(runner, "_perform_and_verify", return_value=False):
+        result = runner.recover(
+            WorldState(),
+            {"action": "type", "params": {"text": "hello"}},
+            {"action": "type hello", "expect_visual": "hello is visible"},
+            "type hello",
+        )
 
     assert result.gave_up is True
     assert result.strategy_used == "budget_exhausted"

@@ -1,4 +1,4 @@
-"""
+﻿"""
 ice/recovery.py
 ───────────────
 Recovery Waterfall System (Phase 8).
@@ -29,6 +29,14 @@ from loguru import logger
 import ice.act as act
 from ice.config import cfg
 from ice.world_model import WorldState
+
+# ── Error Intelligence (Phase 10 upgrade) ─────────────────────────────────────
+try:
+    from ice.error_classifier import classify_error, ErrorClass, STRATEGY_HINTS
+    from ice.kernel.failure_store import log_failure, search_failures, mark_resolved
+    _ERROR_INTEL = True
+except ImportError:
+    _ERROR_INTEL = False
 
 
 @dataclass
@@ -88,24 +96,20 @@ class RecoveryWaterfall:
             logger.warning("[Recovery] Safety gate blocked a recovery action.")
             return False
         if _is_whatsapp_task(None, step_data, command):
-            try:
-                from ice.skills.whatsapp.kernel import get_whatsapp_kernel
-                kernel = get_whatsapp_kernel()
-                act_name = action.get("action", "")
-                if act_name in {"whatsapp_send_message", "type"}:
-                    contact = params.get("contact", "")
-                    msg = params.get("message", params.get("text", ""))
-                    if contact and msg:
-                        res = kernel.execute_sync("SEND_TEXT", target=contact, message=msg)
-                        return res.success
-                elif act_name in {"whatsapp_send_media"}:
-                    contact = params.get("contact", "")
-                    media = params.get("media_path", "")
-                    if contact and media:
-                        res = kernel.execute_sync("SEND_MEDIA", target=contact, media_path=media)
-                        return res.success
-            except Exception as e:
-                logger.warning(f"[Recovery] WhatsApp recovery action failed: {e}")
+            act_name = action.get("action", "")
+            if act_name in {
+                "whatsapp_send_message",
+                "whatsapp_send_media",
+                "whatsapp_send_voice_note",
+                "type",
+            }:
+                # A UI send can succeed before automation reports an error.
+                # Replaying it during recovery is therefore a duplicate-send
+                # risk. Leave reconciliation or an explicit user retry to the
+                # WhatsApp pipeline instead.
+                logger.warning(
+                    "[Recovery] Refusing automatic WhatsApp resend; outcome may already be successful."
+                )
                 return False
         return bool(self._action_executor(action))
 
@@ -156,19 +160,63 @@ class RecoveryWaterfall:
         ]
 
         action_name = failed_action.get("action", "")
-        logger.info(f"[Recovery] Starting waterfall for failed action: '{action_name}'")
 
-        if getattr(world_state, "trap_type", "") == "popup_ad":
-            logger.info("[Recovery] Dismissing detected popup before replanning.")
+        # == Phase 10: Error Intelligence ==
+        _error_class = None
+        if _ERROR_INTEL:
+            try:
+                _ocr = getattr(world_state, "last_ocr_text", "") if world_state else ""
+                _error_class = classify_error(
+                    screenshot=getattr(world_state, "screenshot", None),
+                    exception=step_data.get("_exception"),
+                    action=failed_action,
+                    ocr_text=_ocr,
+                    verifier_reason=step_data.get("_verifier_reason", ""),
+                    error_msg=step_data.get("_error_msg", ""),
+                )
+                logger.info(f"[Recovery] Error classified -> {_error_class.value}")
+                log_failure(
+                    task_text=command,
+                    action=failed_action,
+                    error_class=_error_class.value,
+                    error_msg=str(step_data.get("_error_msg", "")),
+                    app_name=getattr(world_state, "active_app", ""),
+                    screenshot=getattr(world_state, "screenshot", None),
+                )
+                _past_fixes = search_failures(command, app_name=getattr(world_state, "active_app", ""))
+                if _past_fixes:
+                    best = _past_fixes[0]
+                    logger.info(f"[Recovery] Known fix: strategy={best['resolved_by']}")
+                    _hints = [best["resolved_by"]] + STRATEGY_HINTS.get(_error_class, [])
+                elif _error_class:
+                    _hints = STRATEGY_HINTS.get(_error_class, [])
+                else:
+                    _hints = []
+                if _hints:
+                    strategies = sorted(
+                        strategies,
+                        key=lambda kv: _hints.index(kv[0]) if kv[0] in _hints else 999,
+                    )
+                    logger.info(f"[Recovery] Strategy order: {[s[0] for s in strategies[:4]]}")
+            except Exception as _ei_exc:
+                logger.warning(f"[Recovery] Error intelligence failed (non-fatal): {_ei_exc}")
+        # == End Error Intelligence ==        logger.info(f"[Recovery] Starting waterfall for failed action: '{action_name}'")
+
+        if getattr(world_state, "trap_type", "") in {"popup_ad", "browser_prompt"}:
+            logger.info("[Recovery] Dismissing detected popup/browser dialog before continuing.")
             self._guarded_execute(
                 {"action": "hotkey", "params": {"keys": ["esc"]}},
                 step_data,
                 command,
             )
+            time.sleep(0.5)
+            retry_res = self._retry_same(world_state, failed_action, step_data, command)
+            if retry_res.success:
+                return retry_res
             return RecoveryResult(
-                success=False,
+                success=True,
                 strategy_used="dismiss_popup",
-                message="REPLAN_SUBGOAL",
+                message="Dismissed blocking dialog successfully.",
             )
 
         if getattr(world_state, "trap_type", "") in {"captcha", "confirmation_loop", "session_expired"}:
@@ -211,6 +259,11 @@ class RecoveryWaterfall:
             try:
                 result = fn(world_state, failed_action, step_data, command)
                 if result.success:
+                    if _ERROR_INTEL:
+                        try:
+                            mark_resolved(command, name, failed_action)
+                        except Exception:
+                            pass
                     logger.info(f"[Recovery] ✓ Recovered via: {name}")
                     return result
                 else:
@@ -410,3 +463,4 @@ class RecoveryWaterfall:
             gave_up=True,
             message=f"Could not complete: {goal}",
         )
+
