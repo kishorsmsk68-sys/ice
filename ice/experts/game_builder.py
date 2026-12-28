@@ -1653,18 +1653,16 @@ STRICT RULES:
 """
 
 
-def generate_game_code_ai(instruction: str, target_format: str = "html") -> str:
+def generate_game_code_ai(instruction: str, target_format: str = "html", max_attempts: int = 3) -> str:
     """
-    Generate a custom playable game using ICE's AI codegen chain (Groq -> Gemini -> OpenRouter).
-    Validates HTML5/JS via Node.js `--check` (when available) or Python via AST.
-    Raises RuntimeError if AI fails or output fails validation.
+    Generate a full custom playable game using ICE's AI codegen chain with multi-pass
+    self-repair (feeding Node.js `--check` / HTML validation errors back to the AI).
     """
     from ice.blender_ai_codegen import _fetch_code_from_ai, _strip_fences
 
     if target_format == "python":
         raise RuntimeError("AI Python desktop game codegen uses validated built-in template")
 
-    # Inject progressive-disclosure GitHub-inspired SKILL.md guidance
     system_prompt = _GAME_AI_HTML_SYSTEM
     try:
         from ice.skills_loader import SkillRegistry
@@ -1679,21 +1677,30 @@ def generate_game_code_ai(instruction: str, target_format: str = "html") -> str:
         "Requirements: single self-contained HTML file with <canvas>, score/HUD, Web Audio SFX, "
         "start/game-over/restart loop, keyboard+mouse support, NO external CDNs."
     )
-    raw = _fetch_code_from_ai(system_prompt, user_msg)
-    if not raw:
-        raise RuntimeError("[GameBuilder AI] All AI providers failed to return game code")
+    last_err = ""
+    for attempt in range(1, max(1, max_attempts) + 1):
+        prompt_in = user_msg if attempt == 1 else (
+            user_msg
+            + f"\n\nCRITICAL FIX REQUIRED (attempt {attempt}/{max_attempts}): Previous HTML/JS failed validation:\n"
+            f"{last_err[:800]}\nFix all JS syntax errors and remove any external CDN links. Output ONLY raw HTML."
+        )
+        raw = _fetch_code_from_ai(system_prompt, prompt_in)
+        if not raw:
+            last_err = "All AI providers failed to return game code"
+            continue
 
-    html = _strip_fences(raw)
-    # Trim any stray prefix before <!DOCTYPE or <html
-    m = re.search(r"<!DOCTYPE\s+html|<html", html, re.I)
-    if m and m.start() > 0:
-        html = html[m.start():]
+        html = _strip_fences(raw)
+        m = re.search(r"<!DOCTYPE\s+html|<html", html, re.I)
+        if m and m.start() > 0:
+            html = html[m.start():]
 
-    ok, err = validate_html_game(html)
-    if not ok:
-        raise RuntimeError(f"[GameBuilder AI] Generated game failed validation: {err}")
+        ok, err = validate_html_game(html)
+        if ok:
+            return html
+        last_err = err
+        logger.warning(f"[GameBuilder AI] Attempt {attempt}/{max_attempts} failed validation: {err[:200]}")
 
-    return html
+    raise RuntimeError(f"[GameBuilder AI] Generated game failed validation after {max_attempts} attempts: {last_err[:300]}")
 
 
 # ---------------------------------------------------------------------------
@@ -1746,7 +1753,9 @@ def build_game(
     try:
         if game_type == "blender_3d_game":
             from ice.blender_generator import build_pro_blender_script
-            script_code = build_pro_blender_script(f"create a gaming world in blender: {instruction}")
+            script_code = build_pro_blender_script(
+                f"create a gaming world in blender: {instruction}", use_ai=prefer_ai
+            )
             game_path = output_dir_p / f"{slug}_blender_game.py"
             game_path.write_text(script_code, encoding="utf-8")
             result["success"] = True

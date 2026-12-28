@@ -18,8 +18,11 @@ Use alongside `blender-3d-studio` whenever a 3D prompt calls for realism, water,
 - Planar reflection: use a flat reflective surface (`Roughness <= 0.05`, `Coat Weight = 0.5..1.0`), or enable raytraced screen reflections safely (guard EEVEE/Cycles attributes with `hasattr` / `try/except`).
 
 ## 4. Volumetric Fog & Volumetric Light (God Rays)
-- Add a bounded volume cube covering the scene (preferred over unbounded world volume so distant lights don't turn black) with a `ShaderNodeVolumeScatter` (`Density = 0.004..0.025`, `Anisotropy = 0.5..0.75`) linked to `Material Output.inputs["Volume"]`.
-- Pair with a strong directional `SUN` or narrow-angle `SPOT` key light + cooler rim light to produce crisp god rays.
+- **CRITICAL (never trap camera in an opaque box!):** Do **NOT** use `create_pbr_material()` for a fog volume cube! Create a fresh material (`mat = bpy.data.materials.new("FogVolume")`), clear its nodes (`nodes.clear()`), add ONLY `ShaderNodeOutputMaterial` + `ShaderNodeVolumeScatter` (`Color = (0.78, 0.84, 0.92, 1.0)`, `Density = 0.002..0.008`, `Anisotropy = 0.55..0.75`), and connect ONLY `Volume` (leave `Surface` completely **UNCONNECTED**!).
+- Pair with a strong directional `SUN` (`energy = 4.0..8.0`, warm golden-hour `(1.0, 0.78, 0.52)`) + cool sky rim/world light so silhouettes gleam and distant mountains stay sharp.
+
+## 4b. World Sky Shader (Never Leave Background Flat Grey/Black)
+- Configure `scene.world` nodes (`ShaderNodeTexCoord -> SeparateXYZ(Z) -> ColorRamp -> Background -> World Output`) with a bright horizon-to-zenith gradient (e.g. golden-hour warm amber `(1.0, 0.62, 0.34, 1.0)` horizon to cool twilight blue `(0.14, 0.25, 0.48, 1.0)` zenith, `Strength = 1.2..2.2`) so metallic PBR surfaces reflect real sky and dark objects never vanish into black silhouettes.
 
 ## 5. Emissive Bloom (Blender 4.2+ / 5.3 Safe)
 - Legacy EEVEE `use_bloom` was removed in Blender 4.2+/5.x, and `scene.node_tree` was removed in Blender 5.3 (`scene.compositing_node_group` replaced it).

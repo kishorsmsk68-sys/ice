@@ -29,8 +29,7 @@ def test_blender_model_type_detection():
 
 
 def test_blender_building_and_gaming_world_scripts():
-    with patch("ice.blender_ai_codegen.generate_blender_code_ai", return_value=None):
-        bld_script = build_pro_blender_script("build a realistic skyscraper building")
+    bld_script = build_pro_blender_script("build a realistic skyscraper building", use_ai=False)
     assert "BuildingLobby" in bld_script
     assert "TowerCore" in bld_script
     assert "RoofParapet" in bld_script
@@ -38,8 +37,7 @@ def test_blender_building_and_gaming_world_scripts():
     assert "ArchitecturalCamera" in bld_script
     assert "ShaderNodeBump" in bld_script
 
-    with patch("ice.blender_ai_codegen.generate_blender_code_ai", return_value=None):
-        gw_script = build_pro_blender_script("make a full gaming world")
+    gw_script = build_pro_blender_script("make a full gaming world", use_ai=False)
     assert "WorldTerrain" in gw_script
     assert "RiverSurface" in gw_script
     assert "StoneArchBridge" in gw_script
@@ -51,15 +49,15 @@ def test_blender_building_and_gaming_world_scripts():
 def test_reason_routes_gaming_world():
     from PIL import Image
     blank = Image.new("RGB", (640, 480), color=(0, 0, 0))
-    with patch("ice.blender_ai_codegen.generate_blender_code_ai", return_value=None):
+    fake_ai = "import bpy\n# AI gaming world\nbpy.ops.mesh.primitive_plane_add(size=50)"
+    with patch("ice.blender_ai_codegen.generate_blender_code_ai", return_value=fake_ai):
         action = decide(blank, "make a full gaming world")
     assert action["action"] == "run_blender_script"
-    assert "FortressKeep" in action["params"]["script_code"]
+    assert "AI gaming world" in action["params"]["script_code"]
 
 
 def test_blender_script_generation_contains_pro_features():
-    with patch("ice.blender_ai_codegen.generate_blender_code_ai", return_value=None):
-        script = build_pro_blender_script("create a coffee cup in blender")
+    script = build_pro_blender_script("create a coffee cup in blender", use_ai=False)
     # Must contain studio lighting, portrait camera, and PBR materials
     assert "KeyLight" in script
     assert "FillLight" in script
@@ -73,11 +71,12 @@ def test_blender_script_generation_contains_pro_features():
 def test_reason_routes_blender_command():
     from PIL import Image
     blank = Image.new("RGB", (640, 480), color=(0, 0, 0))
-    with patch("ice.blender_ai_codegen.generate_blender_code_ai", return_value=None):
+    fake_ai = "import bpy\n# AI coffee cup\nbpy.ops.mesh.primitive_cylinder_add(radius=0.3, depth=0.6)"
+    with patch("ice.blender_ai_codegen.generate_blender_code_ai", return_value=fake_ai):
         action = decide(blank, "create a coffee cup in blender")
     assert action["action"] == "run_blender_script"
     assert "script_code" in action["params"]
-    assert "CeramicMug" in action["params"]["script_code"]
+    assert "AI coffee cup" in action["params"]["script_code"]
 
 
 def test_whatsapp_contact_normalization():
@@ -95,25 +94,22 @@ def test_whatsapp_name_variants():
 
 
 def test_ai_brain_novel_object_fallback():
-    """AI brain returns valid Blender script for novel objects (fallback offline)."""
-    with patch("ice.blender_ai_codegen.generate_blender_code_ai", return_value=None):
-        script = build_pro_blender_script("create a futuristic spaceship with engine pods")
+    """Offline fallback returns valid Blender script when use_ai=False."""
+    script = build_pro_blender_script("create a futuristic spaceship with engine pods", use_ai=False)
     assert "bpy" in script
     assert len(script) > 500
     assert "create_pbr_material" in script or "PBR" in script or "materials" in script.lower()
 
 
 def test_ai_brain_robot_arm():
-    """AI brain: robotic arm — not in blueprints."""
-    with patch("ice.blender_ai_codegen.generate_blender_code_ai", return_value=None):
-        script = build_pro_blender_script("model a prosthetic robotic arm with joints")
+    """Offline fallback: robotic arm when use_ai=False."""
+    script = build_pro_blender_script("model a prosthetic robotic arm with joints", use_ai=False)
     assert "bpy" in script
     assert len(script) > 500
 
 
 def test_ai_brain_submarine():
-    """AI brain: submarine — not in blueprints."""
-    with patch("ice.blender_ai_codegen.generate_blender_code_ai", return_value=None):
-        script = build_pro_blender_script("build an underwater submarine vessel")
+    """Offline fallback: submarine when use_ai=False."""
+    script = build_pro_blender_script("build an underwater submarine vessel", use_ai=False)
     assert "bpy" in script
     assert len(script) > 500

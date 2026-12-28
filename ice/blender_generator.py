@@ -1502,44 +1502,66 @@ def build_pro_blender_script(instruction: str, *, use_ai: bool = True) -> str:
         from ice.blender_animation import build_blender_animation_script
         return build_blender_animation_script(instruction, use_ai=use_ai)
 
-    # AI-first for ALL 3D models (including coffee cup, buildings, worlds, and novel objects)
+    # 100% AI-written standalone 3D scene (NO hardcoded studio box lights or silent fallback sphere)
     if use_ai:
-        try:
-            from loguru import logger as _logger
-            from ice.blender_ai_codegen import generate_blender_code_ai, sanitize_blender_code
-            _logger.info(f"[Blender AI] Generating AI-first 3D script for: {instruction!r}")
-            ai_mesh_code = generate_blender_code_ai(instruction)
-            if ai_mesh_code and len(ai_mesh_code) > 100:
-                ai_mesh_code = sanitize_blender_code(ai_mesh_code, allow_save=False)
-                full_script = (
-                    _studio_environment_and_helpers_code(cam_target_z=1.2, cam_dist=4.5)
-                    + "\n# ── AI-Generated Mesh Code ────────────────────────────────────────\n"
-                    + ai_mesh_code
-                    + "\n\n# Auto-frame camera to encompass large or small AI scenes\n"
-                    + "try:\n"
-                    + "    _mesh_objs = [o for o in bpy.data.objects if o.type == 'MESH']\n"
-                    + "    if _mesh_objs and bpy.context.scene.camera:\n"
-                    + "        import mathutils as _mu\n"
-                    + "        _pts = [o.matrix_world @ _mu.Vector(c) for o in _mesh_objs for c in o.bound_box]\n"
-                    + "        _min = _mu.Vector((min(p.x for p in _pts), min(p.y for p in _pts), min(p.z for p in _pts)))\n"
-                    + "        _max = _mu.Vector((max(p.x for p in _pts), max(p.y for p in _pts), max(p.z for p in _pts)))\n"
-                    + "        _ctr = (_min + _max) * 0.5\n"
-                    + "        _span = max((_max - _min).length, 4.0)\n"
-                    + "        _cam = bpy.context.scene.camera\n"
-                    + "        if (_cam.location - _ctr).length < _span * 0.6:\n"
-                    + "            _cam.location = _ctr + _mu.Vector((_span * 0.85, -_span * 0.95, _span * 0.65))\n"
-                    + "            _cam.rotation_euler = (_ctr - _cam.location).to_track_quat('-Z', 'Y').to_euler()\n"
-                    + "except Exception:\n"
-                    + "    pass\n"
-                ).strip()
-                _logger.success(f"[Blender AI] Generated {len(ai_mesh_code)} chars of mesh code")
-                return full_script
-        except Exception as ai_err:
-            try:
-                from loguru import logger as _logger
-                _logger.warning(f"[Blender AI] Brain failed ({ai_err!r}), falling back to static template")
-            except Exception:
-                pass
+        from loguru import logger as _logger
+        from ice.blender_ai_codegen import generate_blender_code_ai, sanitize_blender_code
+        _logger.info(f"[Blender AI] Generating 100% AI standalone 3D script for: {instruction!r}")
+        ai_mesh_code = generate_blender_code_ai(instruction)
+        ai_mesh_code = sanitize_blender_code(ai_mesh_code, allow_save=False)
+        minimal_helpers = (
+            "import bpy, bmesh, math, random\n"
+            "bpy.ops.object.select_all(action='SELECT')\n"
+            "bpy.ops.object.delete(use_global=False)\n"
+            "def create_pbr_material(name, base_color, roughness=0.3, metallic=0.0, specular=0.5, "
+            "coat=0.0, coat_roughness=0.05, subsurface=0.0, transmission=0.0, ior=1.45, "
+            "emission=None, emission_strength=1.0, bump_scale=0.0, bump_strength=0.1, "
+            "emission_color=None, alpha=1.0, **_extra):\n"
+            "    if emission is None and emission_color is not None: emission = emission_color\n"
+            "    if isinstance(emission, (int, float)): emission_strength = float(emission); emission = None\n"
+            "    if 'coat_weight' in _extra: coat = _extra['coat_weight']\n"
+            "    elif 'clearcoat' in _extra: coat = _extra['clearcoat']\n"
+            "    if 'subsurface_weight' in _extra: subsurface = _extra['subsurface_weight']\n"
+            "    if 'transmission_weight' in _extra: transmission = _extra['transmission_weight']\n"
+            "    if 'specular_ior_level' in _extra: specular = _extra['specular_ior_level']\n"
+            "    mat = bpy.data.materials.new(name=name)\n"
+            "    if getattr(bpy.app, 'version', (4,0,0)) < (5,0,0) and hasattr(mat, 'use_nodes'): mat.use_nodes = True\n"
+            "    nodes, links = mat.node_tree.nodes, mat.node_tree.links\n"
+            "    bsdf = nodes.get('Principled BSDF')\n"
+            "    if not bsdf: return mat\n"
+            "    def _set(aliases, val):\n"
+            "        if isinstance(aliases, str): aliases = [aliases]\n"
+            "        for a in aliases:\n"
+            "            if a in bsdf.inputs:\n"
+            "                cur = bsdf.inputs[a].default_value\n"
+            "                if isinstance(val, (tuple, list)) and hasattr(cur, '__len__'):\n"
+            "                    if len(cur) == 4 and len(val) == 3: val = (val[0], val[1], val[2], 1.0)\n"
+            "                    elif len(cur) == 3 and len(val) == 4: val = (val[0], val[1], val[2])\n"
+            "                bsdf.inputs[a].default_value = val; return True\n"
+            "        return False\n"
+            "    _set('Base Color', base_color); _set('Roughness', roughness); _set('Metallic', metallic); _set('Alpha', alpha)\n"
+            "    _set(['Specular IOR Level','Specular'], specular); _set(['Subsurface Weight','Subsurface'], subsurface)\n"
+            "    _set('Coat Weight', coat); _set('Coat Roughness', coat_roughness)\n"
+            "    _set(['Transmission Weight','Transmission'], transmission); _set('IOR', ior)\n"
+            "    if emission:\n"
+            "        _set(['Emission Color','Emission'], emission); _set('Emission Strength', emission_strength)\n"
+            "    if bump_scale > 0.0:\n"
+            "        tex = nodes.new(type='ShaderNodeTexNoise'); tex.inputs['Scale'].default_value = bump_scale\n"
+            "        bmp = nodes.new(type='ShaderNodeBump'); bmp.inputs['Strength'].default_value = bump_strength\n"
+            "        links.new(tex.outputs['Fac'], bmp.inputs['Height'])\n"
+            "        links.new(bmp.outputs['Normal'], bsdf.inputs['Normal'])\n"
+            "    return mat\n"
+            "def assign_material(obj, mat):\n"
+            "    if obj.data.materials: obj.data.materials[0] = mat\n"
+            "    else: obj.data.materials.append(mat)\n"
+        )
+        full_script = (
+            minimal_helpers
+            + "\n# ── 100% AI-Generated Scene, Lighting, Camera & Geometry ──────────\n"
+            + ai_mesh_code
+        ).strip()
+        _logger.success(f"[Blender AI] Generated {len(ai_mesh_code)} chars of full AI scene code")
+        return full_script
 
     # Deterministic offline / failure fallback templates
     model_type = detect_model_type(instruction)

@@ -113,7 +113,18 @@ def create_pbr_material(name, base_color, roughness=0.3, metallic=0.0,
                         specular=0.5, coat=0.0, coat_roughness=0.05,
                         subsurface=0.0, transmission=0.0, ior=1.45,
                         emission=None, emission_strength=1.0,
-                        bump_scale=0.0, bump_strength=0.1):
+                        bump_scale=0.0, bump_strength=0.1,
+                        emission_color=None, alpha=1.0, **_extra):
+    if emission is None and emission_color is not None:
+        emission = emission_color
+    if isinstance(emission, (int, float)):
+        emission_strength = float(emission)
+        emission = None
+    if "coat_weight" in _extra: coat = _extra["coat_weight"]
+    elif "clearcoat" in _extra: coat = _extra["clearcoat"]
+    if "subsurface_weight" in _extra: subsurface = _extra["subsurface_weight"]
+    if "transmission_weight" in _extra: transmission = _extra["transmission_weight"]
+    if "specular_ior_level" in _extra: specular = _extra["specular_ior_level"]
     mat = bpy.data.materials.new(name=name)
     if getattr(bpy.app, "version", (4, 0, 0)) < (5, 0, 0) and hasattr(mat, "use_nodes") and not mat.use_nodes:
         mat.use_nodes = True
@@ -137,6 +148,7 @@ def create_pbr_material(name, base_color, roughness=0.3, metallic=0.0,
     _set("Base Color", base_color)
     _set("Roughness", roughness)
     _set("Metallic", metallic)
+    _set("Alpha", alpha)
     _set(["Specular IOR Level", "Specular"], specular)
     _set(["Subsurface Weight", "Subsurface"], subsurface)
     _set("Coat Weight", coat)
@@ -915,21 +927,32 @@ def build_blender_animation_script(
         "particle_burst": _anim_particle_burst,
     }
 
-    if anim_type == "generic" and use_ai:
-        try:
-            ai_body = generate_blender_animation_ai(instruction, fps=fps, end_frame=end_frame)
-            core_code = (
-                _animation_preamble(fps=fps, end_frame=end_frame)
-                + _studio_lights_and_camera(cam_target_z=1.0, cam_dist=5.5)
-                + "\n# ── AI-Generated Animation ─────────────────────────────────────\n"
-                + ai_body
-            )
-            preview_frame, bake_phys = max(1, end_frame // 2), False
-        except Exception as ai_exc:
-            logger.warning(f"[BlenderAnim] AI generation failed ({ai_exc!r}); using generic keyframe fallback")
-            core_code, preview_frame, bake_phys = _anim_generic_keyframe(
-                instruction, output_blend, render, render_dir, render_format, fps, end_frame
-            )
+    if use_ai:
+        # 100% AI-written animation: NO hardcoded studio lights/camera, NO keyword template hijack,
+        # and NO silent fallback to the blue placeholder icosphere!
+        logger.info(f"[BlenderAnim] Full-AI standalone mode for: {instruction!r}")
+        ai_body = generate_blender_animation_ai(
+            instruction, fps=fps, end_frame=end_frame
+        )
+        ensure_camera = (
+            "\n# Ensure a camera exists only if AI did not assign one\n"
+            "if bpy.context.scene.camera is None:\n"
+            "    _cd = bpy.data.cameras.new('FallbackCamera')\n"
+            "    _cd.clip_end = 1000.0\n"
+            "    _co = bpy.data.objects.new('FallbackCamera', _cd)\n"
+            "    bpy.context.collection.objects.link(_co)\n"
+            "    _co.location = (8.0, -10.0, 5.0)\n"
+            "    import mathutils as _mu\n"
+            "    _co.rotation_euler = (_mu.Vector((0, 0, 1)) - _co.location).to_track_quat('-Z', 'Y').to_euler()\n"
+            "    bpy.context.scene.camera = _co\n"
+        )
+        core_code = (
+            _animation_preamble(fps=fps, end_frame=end_frame)
+            + "\n# ── 100% AI-Generated Scene, Lighting, Camera & Animation ──────\n"
+            + ai_body
+            + ensure_camera
+        )
+        preview_frame, bake_phys = max(1, end_frame // 2), False
     else:
         fn = dispatch.get(anim_type)
         if fn:

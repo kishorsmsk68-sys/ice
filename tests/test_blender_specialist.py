@@ -33,8 +33,9 @@ def test_build_pro_blender_script_invokes_ai_for_custom_kingdom(monkeypatch):
         "make 3d kingdom with mutiple gadren and a lake and fountain and moree 50 houses"
     )
     assert "kingdom" in called["desc"]
-    assert "AI-Generated Mesh Code" in script
-    assert "Auto-frame camera" in script
+    assert "100% AI-Generated Scene" in script
+    assert "KingdomHouse_" in script
+    assert "KeyLight" not in script
 
 
 def test_fetch_code_from_ai_prefers_local_ice_blender_then_falls_back(monkeypatch):

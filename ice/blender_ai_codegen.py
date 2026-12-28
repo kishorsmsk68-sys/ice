@@ -158,6 +158,15 @@ _DEPRECATED_TEXT_PATCHES: list[tuple[str, str]] = [
     (r"\.distance\s*=\s*([0-9]+(?:\.[0-9]+)?)", r".shadow_soft_size = 0.25  # patched .distance=\1"),
     # Common LLM typo view_level -> view_layer
     (r"\bview_level\b", "view_layer"),
+    # Common LLM typo bm.ops.* -> bmesh.ops.*
+    (r"\bbm\.ops\.", "bmesh.ops."),
+    # Common LLM typo color_ramp.elements.position -> color_ramp.elements[0].position
+    (r"\.color_ramp\.elements\.position\b", ".color_ramp.elements[0].position"),
+    # Blender 2.79 -> 2.8+/5.3 scene.ray_cast(depsgraph, origin, dir)
+    (
+        r"\bscene\.ray_cast\(\s*bpy\.context\.view_layer\s*,",
+        "scene.ray_cast(bpy.context.evaluated_depsgraph_get(),",
+    ),
     # Primitive argument typos (diameter* -> radius*)
     (r"\bdiameter1\s*=", "radius1="),
     (r"\bdiameter2\s*=", "radius2="),
@@ -265,6 +274,20 @@ def sanitize_blender_code(
     for pattern, replacement in _DEPRECATED_TEXT_PATCHES:
         sanitized = re.sub(pattern, replacement, sanitized)
 
+    # Avoid duplicate-link RuntimeError ("Object '...' already in collection")
+    if ".objects.link(" in sanitized and "_safe_link" not in sanitized:
+        safe_link_helper = (
+            "def _safe_link(coll, obj):\n"
+            "    if obj is not None and obj.name not in coll.objects:\n"
+            "        coll.objects.link(obj)\n"
+        )
+        sanitized = re.sub(
+            r"\b([A-Za-z_][A-Za-z0-9_\.]*)\.objects\.link\(([^(),\n]+)\)",
+            r"_safe_link(\1, \2)",
+            sanitized,
+        )
+        sanitized = safe_link_helper + "\n" + sanitized
+
     # Patch direct `.action.fcurves` access for Blender 5.x slotted action compatibility
     if ".action.fcurves" in sanitized and "_get_action_fcurves" not in sanitized:
         fcurve_helper = (
@@ -330,27 +353,25 @@ _GROQ_MODELS = ["qwen/qwen3.8-27b", "openai/gpt-oss-120b"]
 # ---------------------------------------------------------------------------
 
 _SYSTEM_PROMPT = """\
-You are an expert Blender 5.3 Python (bpy/bmesh) code generator.
+You are an expert Blender 5.3 Python (bpy/bmesh) technical artist and programmer.
+Write the COMPLETE 3D scene yourself — geometry, environment, world/sky, custom lighting, custom camera framing, and PBR shaders.
 
 RULES — NON-NEGOTIABLE, Blender 4.x / 5.3 compatibility:
 1. Use links.new(src_socket, dst_socket) — NEVER links.link()
 2. For face deletion, use: bmesh.ops.delete(bm, geom=faces_list, context='FACES_ONLY')
-   NEVER use bpy.ops.mesh.delete() in headless/background mode — it deletes ALL faces
+   NEVER use bpy.ops.mesh.delete() in headless/background mode
 3. PointLight / SpotLight: use shadow_soft_size=0.25 — NEVER .distance attribute
 4. NEVER call bpy.ops.wm.read_factory_settings() — crashes headless
-5. NEVER clear the scene (no bpy.ops.object.select_all + delete) — scene is already clean
-6. NEVER add cameras or lights — the studio environment is already set up by the framework
-7. NEVER call bpy.ops.wm.save_as_mainfile() — file saving is handled automatically by the environment
-8. Use bpy.ops.object.shade_smooth() after creating organic/curved meshes (takes NO arguments)
-9. Add bevel modifiers (width=0.02–0.05, segments=2) on hard-surface objects for edge quality
-10. Add subsurf modifier (levels=1 MAX — never higher) on organic shapes for smoothness
-11. create_pbr_material(name, base_color_rgba_tuple, roughness, metallic, ...) is already defined in scope — call it directly
-12. assign_material(obj, mat) is already defined in scope — call it directly
-13. Output ONLY raw Python code. NO markdown code fences. NO explanations. NO comments except inline ones.
-14. The code must be self-contained: define any helper functions you need AFTER the material helpers (which already exist)
-15. Use math.pi, math.sin, math.cos — import math is already done
-16. Use random.uniform, random.randint — import random is already done
-17. NEVER import os, subprocess, sys, shutil, socket, or call eval/exec/open.
+5. Do NOT call bpy.ops.wm.save_as_mainfile() — saving/rendering is handled after your script finishes
+6. Design and add your OWN scene-appropriate lighting (SUN, AREA, SPOT, world shader) and camera (`scene.camera`, set `cam.data.clip_end = 1000.0` for large worlds) framed cleanly on the hero subject!
+7. Use bpy.ops.object.shade_smooth() after creating organic/curved meshes (takes NO arguments)
+8. Add bevel modifiers (width=0.02–0.05, segments=2) on hard-surface hero objects
+9. Use `bm = bmesh.new()` -> `bm.verts.ensure_lookup_table()` -> `bm.to_mesh(mesh); bm.free(); mesh.update()`
+10. create_pbr_material(name, base_color, roughness=0.3, metallic=0.0, specular=0.5, coat=0.0, coat_roughness=0.05, subsurface=0.0, transmission=0.0, ior=1.45, emission=None, emission_strength=1.0, bump_scale=0.0, bump_strength=0.1) and assign_material(obj, mat) are already in scope — always pass 4-tuple RGBA `(r, g, b, 1.0)`!
+11. For repeated props (trees/rocks/pillars/buildings), reuse mesh datablocks via `bpy.data.objects.new(name, shared_mesh)`.
+12. For `scene.ray_cast`, ALWAYS pass `bpy.context.evaluated_depsgraph_get()` as the 1st argument (NEVER `bpy.context.view_layer`).
+13. NEVER import os, subprocess, sys, shutil, socket, or call eval/exec/open.
+14. Output ONLY raw Python code starting with `import`. NO markdown fences. NO intro text. NO explanations.
 
 BLENDER 4.x / 5.3 API STRICT CONVENTIONS (Prevent fatal exceptions):
 18. Cone primitive: ALWAYS use radius1=..., radius2=..., depth=..., location=...
@@ -380,52 +401,56 @@ OUTPUT: Only Python code that creates the 3D mesh objects and applies materials.
 """
 
 _USER_TEMPLATE = """\
-Create a detailed, photorealistic, production-quality 3D model of: {object_description}
+Write a complete, standalone, photorealistic Blender 5.3 scene script for: {object_description}
 
 Requirements:
-- Multiple mesh components (honor every requested element and count, e.g., 52 houses, 4 gardens, lake, fountain, keep)
-- PBR materials using create_pbr_material() already in scope
-- Proper scale: ~3m radius for single props, or 30m-140m full world scale for landscapes/kingdoms/villages
-- Position base terrain/ground at Z=0 and build upward
-- Use bevel/subsurf on hero objects; for 20+ repeated houses/trees, share mesh data (`bpy.data.objects.new`) so it runs in <1 second
-- Call assign_material(obj, mat) for every object
-
-PERFORMANCE: Max 32 vertices per cylinder/sphere. No heavy subdivision (subsurf levels MAX 1). NO boolean operations. Scripts must complete in under 20 seconds.
+- Multi-part detailed bmesh/procedural hero geometry (honor every requested element and count)
+- Full custom environment, sky/world shader, and scene-matched lighting (NO generic studio box lights)
+- Custom camera assigned to `bpy.context.scene.camera` with clean hero framing and generous clip_end
+- PBR materials via create_pbr_material() (4-tuple RGBA) and assign_material(obj, mat)
+- Position terrain/base near Z=0 and build upward; use shared mesh datablocks for repeated props
+- Set `scene.view_settings.view_transform = 'AgX'` (wrapped in try/except)
+- Output ONLY raw Python code. Take the space you need for high craft and accurate proportions.
 """
 
 _ANIM_AI_SYSTEM_PROMPT = """\
-You are an expert Blender 5.3 Python (bpy) 3D animation code generator.
+You are an expert Blender 5.3 Python (bpy/bmesh) cinematic animation programmer and look-dev director.
+You own the ENTIRE scene: hero multi-part geometry, terrain/environment, world/sky, bounded volumetric fog, custom lighting (sun/god rays/rim), camera rig & tracking, materials, animation keyframes, and color grading.
 
 RULES — STRICT Blender 4.x / 5.3 API (Prevent crashes):
-1. Use scene = bpy.context.scene and scene.frame_set(frame) to move to a frame.
-2. Use obj.keyframe_insert(data_path="location", frame=frame) for keyframes.
-3. For face deletion, use bmesh.ops.delete(bm, geom=faces, context='FACES_ONLY').
-4. NEVER call bpy.ops.wm.read_factory_settings() — crashes headless.
-5. NEVER clear the scene — scene, 3-point lights, and camera are already set up by framework.
-6. NEVER add cameras or lights unless animating a secondary accent light; do NOT delete AnimCamera.
-7. NEVER call bpy.ops.wm.save_as_mainfile() — handled by framework.
-8. NEVER import os, subprocess, sys, shutil, socket, or call eval/exec/open.
-9. Principled BSDF: use create_pbr_material(name, base_color, ...) already in scope!
-10. assign_material(obj, mat), insert_kf(obj, frame, data_path), and set_interpolation(obj, data_path, interp) are ALREADY in scope — call them directly!
-11. NEVER access `.action.fcurves` directly (removed in Blender 5.0 Slotted Actions); ALWAYS use `set_interpolation(obj, data_path, 'BEZIER'|'LINEAR')`.
-12. Create rich multi-part animated scenes (core, rings, lights, camera rig) using shared mesh data for 20+ repeated items; max 32 vertices per cylinder/sphere.
-13. Use BEZIER interpolation for organic motion, LINEAR for constant-speed rotation.
-14. Output ONLY raw Python code. NO markdown fences. NO explanations.
+1. Use `scene = bpy.context.scene` and `scene.frame_set(frame)` when keyframing.
+2. Keyframe objects with `obj.keyframe_insert(data_path="location", frame=frame)` (and `rotation_euler` / `scale`).
+3. For face deletion, use `bmesh.ops.delete(bm, geom=faces, context='FACES_ONLY')`.
+4. NEVER call `bpy.ops.wm.read_factory_settings()` or `bpy.ops.wm.save_as_mainfile()`.
+5. NEVER import os, subprocess, sys, shutil, socket, or call eval/exec/open.
+6. Build your OWN custom lighting (SUN/SPOT/AREA suited to the mood — NO default box lights) and your OWN camera assigned to `scene.camera` (with `clip_end = 1000.0` for wide outdoor scenes).
+7. Frame the hero subject prominently in the CENTER of the camera view across the whole animation (use a `TRACK_TO` constraint or computed look-at rotation pointing directly at the hero's center — never clip the hero at the frame edge!).
+8. Keep volumetric fog subtle (`Density = 0.002..0.008`, `Anisotropy = 0.5..0.75`) so silhouettes and mountains stay sharp and dramatic, never washed-out grey!
+9. `create_pbr_material(...)`, `assign_material(obj, mat)`, `insert_kf(obj, frame, data_path)`, and `set_interpolation(obj, data_path, interp)` are already in scope. Always pass **4-tuple RGBA `(r, g, b, 1.0)`** for colors!
+10. NEVER access `.action.fcurves` directly (removed in Blender 5.0 Slotted Actions); ALWAYS use `set_interpolation(obj, data_path, 'BEZIER'|'LINEAR')`.
+11. In Blender 5.3+, `scene.node_tree` was removed — wrap any compositor glare/color balance code inside `if getattr(scene, "node_tree", None):` and `try/except`.
+12. Set `scene.view_settings.view_transform = 'AgX'` (wrapped in `try/except`).
+13. For `scene.ray_cast`, ALWAYS pass `bpy.context.evaluated_depsgraph_get()` as the 1st argument (NEVER `bpy.context.view_layer`).
+14. `create_pbr_material` accepts `emission=` (NOT `emission_color=`), `coat=`, `subsurface=`, `transmission=`, `specular=`, `bump_scale=`, `bump_strength=`. Do NOT redefine `create_pbr_material`, `assign_material`, `insert_kf`, or `set_interpolation`.
+15. Output ONLY raw Python code starting with `import`. NO markdown fences. NO intro text. NO explanations.
 """
 
 _ANIM_AI_USER_TEMPLATE = """\
-Create a 3D Blender animation for: {description}
+Write a complete, cinematic, standalone Blender 5.3 3D animation for: {description}
 
 Animation runs at {fps} FPS, frames 1-{end_frame}.
 Context already executed:
 {context_code}
 
 Requirements:
-- Create 2-5 animated objects using primitives (cube/sphere/cylinder/cone/torus)
-- Keyframe location, rotation_euler, and/or scale across frames 1-{end_frame}
-- Apply PBR materials via create_pbr_material() and assign_material()
-- Smooth arcs with set_interpolation(obj, "location", "BEZIER") or "LINEAR"
-- Output ONLY raw Python code (no scene reset, no save_as_mainfile).
+- Build detailed, recognizable multi-part procedural hero model(s) (NOT simple placeholder boxes/spheres!)
+- Build the complete environment/terrain with noise displacement and shared-mesh instanced props
+- Design dramatic custom lighting, world/sky, and subtle atmospheric fog (keep distant ridges clearly visible!)
+- Create and animate a smooth camera assigned to `scene.camera` that tracks the hero cleanly CENTERED in frame
+- Keyframe smooth motion (banking, pitching, camera chase, secondary motion) across frames 1-{end_frame}
+- Apply rich PBR materials (`create_pbr_material` with 4-tuple RGBA) and emissive accents
+- Use `set_interpolation(obj, "location", "BEZIER")` or `"LINEAR"`
+- Output ONLY raw Python code (no `save_as_mainfile`).
 """
 
 # ---------------------------------------------------------------------------
@@ -450,9 +475,21 @@ scene.camera = _val_cam_obj
 def create_pbr_material(name, base_color, roughness=0.3, metallic=0.0, specular=0.5,
                         coat=0.0, coat_roughness=0.05, subsurface=0.0, transmission=0.0,
                         ior=1.45, emission=None, emission_strength=1.0,
-                        bump_scale=0.0, bump_strength=0.1):
+                        bump_scale=0.0, bump_strength=0.1, emission_color=None,
+                        alpha=1.0, **_extra):
+    if emission is None and emission_color is not None:
+        emission = emission_color
+    if isinstance(emission, (int, float)):
+        emission_strength = float(emission)
+        emission = None
+    if "coat_weight" in _extra: coat = _extra["coat_weight"]
+    elif "clearcoat" in _extra: coat = _extra["clearcoat"]
+    if "subsurface_weight" in _extra: subsurface = _extra["subsurface_weight"]
+    if "transmission_weight" in _extra: transmission = _extra["transmission_weight"]
+    if "specular_ior_level" in _extra: specular = _extra["specular_ior_level"]
     mat = bpy.data.materials.new(name=name)
-    mat.use_nodes = True
+    if getattr(bpy.app, "version", (4, 0, 0)) < (5, 0, 0) and hasattr(mat, "use_nodes"):
+        mat.use_nodes = True
     nodes = mat.node_tree.nodes
     links = mat.node_tree.links
     bsdf = nodes.get("Principled BSDF")
@@ -474,6 +511,7 @@ def create_pbr_material(name, base_color, roughness=0.3, metallic=0.0, specular=
     _set("Base Color", base_color)
     _set("Roughness", roughness)
     _set("Metallic", metallic)
+    _set("Alpha", alpha)
     _set(["Specular IOR Level","Specular"], specular)
     _set(["Subsurface Weight","Subsurface"], subsurface)
     _set("Coat Weight", coat)
@@ -535,13 +573,32 @@ def set_interpolation(obj, data_path="location", interp='BEZIER'):
 
 
 def _strip_fences(code: str) -> str:
-    """Remove ```python ... ``` or ``` ... ``` markdown fences."""
-    lines = code.strip().splitlines()
+    """Extract Python code cleanly even when wrapped in markdown fences or intro prose."""
+    text = code.strip()
+    m = re.search(r"```(?:python|py)?\s*\n(.*?)```", text, flags=re.DOTALL | re.IGNORECASE)
+    if m:
+        return m.group(1).strip()
+    lines = text.splitlines()
     if lines and lines[0].startswith("```"):
         lines = lines[1:]
     if lines and lines[-1].strip() == "```":
         lines = lines[:-1]
-    return "\n".join(lines).strip()
+    cleaned = "\n".join(lines).strip()
+    try:
+        ast.parse(cleaned)
+        return cleaned
+    except SyntaxError:
+        c_lines = cleaned.splitlines()
+        for idx, ln in enumerate(c_lines):
+            st = ln.strip()
+            if st.startswith(("import ", "from ", "def ", "class ", "#", "bpy.", "scene ")):
+                candidate = "\n".join(c_lines[idx:]).strip()
+                try:
+                    ast.parse(candidate)
+                    return candidate
+                except SyntaxError:
+                    pass
+    return cleaned
 
 
 def _call_groq(system_prompt: str, user_msg: str, model: str) -> str:
@@ -560,7 +617,7 @@ def _call_groq(system_prompt: str, user_msg: str, model: str) -> str:
         "max_tokens": 8192,
         "temperature": 0.3,
     }
-    with httpx.Client(timeout=45.0) as client:
+    with httpx.Client(timeout=120.0) as client:
         resp = client.post(url, json=payload, headers=headers)
     resp.raise_for_status()
     data = resp.json()
@@ -586,7 +643,7 @@ def _call_openrouter(system_prompt: str, user_msg: str) -> str:
         "max_tokens": 8192,
         "temperature": 0.3,
     }
-    with httpx.Client(timeout=45.0) as client:
+    with httpx.Client(timeout=120.0) as client:
         resp = client.post(url, json=payload, headers=headers)
     resp.raise_for_status()
     data = resp.json()
@@ -608,11 +665,11 @@ def _call_gemini(system_prompt: str, user_msg: str) -> str:
             }
         ],
         "generationConfig": {
-            "temperature": 0.2,
-            "maxOutputTokens": 4096,
+            "temperature": 0.25,
+            "maxOutputTokens": 16384,
         },
     }
-    with httpx.Client(timeout=30.0) as client:
+    with httpx.Client(timeout=90.0) as client:
         resp = client.post(url, json=payload)
     resp.raise_for_status()
     data = resp.json()
@@ -647,23 +704,24 @@ def _validate_blender_code(code: str) -> tuple[bool, str]:
             [blender_exe, "-b", "--python-exit-code", "1", "-P", tmp_path],
             capture_output=True,
             text=True,
-            timeout=25,
+            timeout=60,
         )
         stderr = result.stderr or ""
         stdout = result.stdout or ""
         combined = stderr + stdout
 
         if result.returncode != 0 or "Traceback" in combined or "ERROR" in combined:
-            error_lines = [
-                ln for ln in combined.splitlines()
-                if any(kw in ln for kw in ("Error", "Traceback", "error", "Exception"))
-            ]
-            error_text = "\n".join(error_lines[:10]) or combined[-500:]
+            lines = combined.splitlines()
+            tb_idx = max((i for i, ln in enumerate(lines) if "Traceback" in ln), default=-1)
+            if tb_idx >= 0:
+                error_text = "\n".join(lines[tb_idx : tb_idx + 45])[-1800:]
+            else:
+                error_text = "\n".join(lines[-25:])[-1800:]
             return False, error_text
 
         return True, ""
     except subprocess.TimeoutExpired:
-        return False, "Blender validation timed out after 25s"
+        return False, "Blender validation timed out after 60s"
     except Exception as exc:
         return False, f"Validation subprocess error: {exc}"
     finally:
@@ -768,22 +826,27 @@ def _fetch_code_from_ai(system_prompt: str, user_msg: str) -> Optional[str]:
 # ---------------------------------------------------------------------------
 
 
-def generate_blender_code_ai(object_description: str) -> str:
+def generate_blender_code_ai(object_description: str, max_attempts: int = 4) -> str:
     """
-    Generate Blender 4.x/5.3 mesh Python code via AI for any 3D object.
+    Generate full standalone Blender 4.x/5.3 mesh/scene Python code via AI.
 
-    Applies strict AST + Blender deprecation sanitizer, validates headlessly
-    in Blender, and retries once with error feedback on failure.
+    Uses multi-pass self-repair (up to `max_attempts` attempts), feeding the previous
+    script and exact Blender 5.3 traceback back to the AI until headless validation passes.
     """
     system_prompt = _SYSTEM_PROMPT
     try:
         from ice.skills_loader import SkillRegistry
         reg = SkillRegistry()
-        # Always include blender-3d-studio; add blender-lookdev-fx whenever shading/FX terms appear
         matched = reg.match(f"blender 3d modeling procedural {object_description}", top_k=2)
         names = [s.name for s in matched]
         if "blender-3d-studio" not in names and "blender-3d-studio" in reg._skills:
             matched.insert(0, reg._skills["blender-3d-studio"])
+        _fx_kws = ("fog", "glow", "bloom", "pbr", "lighting", "rim light", "golden-hour", "golden hour",
+                   "atmosphere", "atmospheric", "volumetric", "refraction", "reflection", "sss",
+                   "subsurface", "color grad", "colour grad", "afterburner", "cinematic", "mist", "water", "glass")
+        if any(k in object_description.lower() for k in _fx_kws) and "blender-lookdev-fx" in reg._skills:
+            if not any(s.name == "blender-lookdev-fx" for s in matched):
+                matched.append(reg._skills["blender-lookdev-fx"])
         matched = [s for s in matched if s.name in ("blender-3d-studio", "blender-lookdev-fx")][:2]
         if matched:
             skill_ctx = "\n\n".join(f"[ACTIVE SKILL: {s.name}]\n{s.body}" for s in matched)
@@ -792,41 +855,42 @@ def generate_blender_code_ai(object_description: str) -> str:
     except Exception:
         pass
     user_msg = _USER_TEMPLATE.format(object_description=object_description)
+    last_err = ""
+    last_code = ""
 
-    logger.info(f"[Blender AI] Generating mesh code for: {object_description!r}")
+    for attempt in range(1, max(1, max_attempts) + 1):
+        logger.info(f"[Blender AI] Attempt {attempt}/{max_attempts} for: {object_description!r}")
+        if attempt == 1 or not last_code:
+            prompt_in = user_msg
+        else:
+            prompt_in = (
+                f"FIX THIS BLENDER 5.3 SCRIPT (attempt {attempt}/{max_attempts}) — keep all geometry/lighting/detail intact, "
+                f"fix ONLY the bug(s) shown in the traceback.\n\n"
+                f"BLENDER 5.3 TRACEBACK:\n{last_err[:1500]}\n\n"
+                f"KEY RULES: noise.turbulence(Vector, int_octaves, bool_hard) positional only; "
+                f"never mat.transmission (use bsdf.inputs['Transmission Weight']); 4-tuple RGBA colors; "
+                f"guard scene.node_tree.\n\n"
+                f"PREVIOUS SCRIPT:\n{last_code[:18000]}\n\n"
+                f"Output ONLY the complete fixed Python script (no markdown fences)."
+            )
+        code = _fetch_code_from_ai(system_prompt, prompt_in)
+        if not code:
+            last_err = "All AI providers failed to return code"
+            continue
 
-    code = _fetch_code_from_ai(system_prompt, user_msg)
-    if not code:
-        raise RuntimeError(
-            "[Blender AI] All AI providers failed to generate code — no fallback available"
-        )
+        code = sanitize_blender_code(code, allow_save=False, strict=False)
+        logger.info(f"[Blender AI] Sanitized code ({len(code)} chars); validating...")
+        is_valid, err = _validate_blender_code(code)
+        if is_valid:
+            if err != "blender_not_found":
+                logger.success(f"[Blender AI] Code validated on attempt {attempt}/{max_attempts}")
+            return code
+        last_err = err
+        if not last_code or len(code) >= max(1500, int(len(last_code) * 0.5)):
+            last_code = code
+        logger.warning(f"[Blender AI] Attempt {attempt} validation failed: {err[:1200]}")
 
-    code = sanitize_blender_code(code, allow_save=False, strict=False)
-    logger.info(f"[Blender AI] Sanitized code ({len(code)} chars); validating...")
-    is_valid, err = _validate_blender_code(code)
-
-    if is_valid:
-        if err != "blender_not_found":
-            logger.success("[Blender AI] Code validated successfully")
-        return code
-
-    logger.warning(f"[Blender AI] Validation failed: {err[:200]} — retrying once with error feedback")
-    retry_user = (
-        user_msg
-        + f"\n\nCRITICAL FIX REQUIRED: Previous attempt failed validation with:\n{err[:500]}\n"
-        "Fix completely: radius1/radius2 (not diameter1/2), radius (not diameter), view_layer (not view_level), "
-        "bm.verts.ensure_lookup_table() before indexing, no forbidden imports. Output ONLY corrected Python code."
-    )
-    code2 = _fetch_code_from_ai(system_prompt, retry_user)
-    if code2:
-        code2 = sanitize_blender_code(code2, allow_save=False, strict=False)
-        is_valid2, err2 = _validate_blender_code(code2)
-        if is_valid2:
-            logger.success("[Blender AI] Retry code validated successfully")
-            return code2
-        raise RuntimeError(f"AI generated code failed Blender validation: {err2[:200]}")
-
-    raise RuntimeError("[Blender AI] AI generation failed to produce valid executable Blender script")
+    raise RuntimeError(f"AI generated code failed Blender validation after {max_attempts} attempts: {last_err[:500]}")
 
 
 def generate_blender_animation_ai(
@@ -834,20 +898,20 @@ def generate_blender_animation_ai(
     fps: int = 24,
     end_frame: int = 96,
     context_code: str = "",
+    max_attempts: int = 4,
 ) -> str:
     """
-    Generate Blender 4.x/5.3 animation Python code via AI (Groq -> Gemini -> OpenRouter).
-    Applies strict AST + Blender deprecation sanitizer, validates headlessly in Blender,
-    and retries once with error feedback on failure.
+    Generate full standalone Blender 4.x/5.3 cinematic animation code via AI.
+
+    Uses multi-pass self-repair (up to `max_attempts` attempts), feeding the previous
+    script and exact Blender 5.3 traceback back to the AI until headless validation passes.
     """
     user_msg = _ANIM_AI_USER_TEMPLATE.format(
         description=description,
         fps=fps,
         end_frame=end_frame,
-        context_code=context_code or "(none)",
+        context_code=context_code or "(clean empty scene — build your own world, lighting, camera, and hero)",
     )
-
-    logger.info(f"[BlenderAnim AI] Generating animation for: {description!r}")
     anim_sys = _ANIM_AI_SYSTEM_PROMPT
     try:
         from ice.skills_loader import SkillRegistry
@@ -856,6 +920,12 @@ def generate_blender_animation_ai(
         names = [s.name for s in matched]
         if "blender-3d-studio" not in names and "blender-3d-studio" in reg._skills:
             matched.insert(0, reg._skills["blender-3d-studio"])
+        _fx_kws = ("fog", "glow", "bloom", "pbr", "lighting", "rim light", "golden-hour", "golden hour",
+                   "atmosphere", "atmospheric", "volumetric", "refraction", "reflection", "sss",
+                   "subsurface", "color grad", "colour grad", "afterburner", "cinematic", "mist", "water", "glass")
+        if any(k in description.lower() for k in _fx_kws) and "blender-lookdev-fx" in reg._skills:
+            if not any(s.name == "blender-lookdev-fx" for s in matched):
+                matched.append(reg._skills["blender-lookdev-fx"])
         matched = [s for s in matched if s.name in ("blender-3d-studio", "blender-lookdev-fx")][:2]
         if matched:
             skill_ctx = "\n\n".join(f"[ACTIVE SKILL: {s.name}]\n{s.body}" for s in matched)
@@ -863,29 +933,41 @@ def generate_blender_animation_ai(
             logger.debug(f"[BlenderAnim AI] Active skills: {[s.name for s in matched]}")
     except Exception:
         pass
-    code = _fetch_code_from_ai(anim_sys, user_msg)
-    if not code:
-        raise RuntimeError("[BlenderAnim AI] All AI providers failed to generate animation code")
 
-    code = sanitize_blender_code(code, allow_save=False, strict=False)
-    is_valid, err = _validate_blender_code(code)
-    if is_valid:
-        if err != "blender_not_found":
-            logger.success("[BlenderAnim AI] Animation code validated successfully")
-        return code
+    last_err = ""
+    last_code = ""
+    for attempt in range(1, max(1, max_attempts) + 1):
+        logger.info(f"[BlenderAnim AI] Attempt {attempt}/{max_attempts} for: {description!r}")
+        if attempt == 1 or not last_code:
+            prompt_in = user_msg
+        else:
+            prompt_in = (
+                f"FIX THIS BLENDER 5.3 ANIMATION SCRIPT (attempt {attempt}/{max_attempts}) — keep all hero geometry, "
+                f"terrain, lighting, camera tracking, and keyframes intact; fix ONLY the bug(s) in the traceback.\n\n"
+                f"BLENDER 5.3 TRACEBACK:\n{last_err[:1500]}\n\n"
+                f"KEY RULES: noise.turbulence(Vector, int_octaves, bool_hard) positional only; "
+                f"scene.ray_cast(bpy.context.evaluated_depsgraph_get(), origin, dir); "
+                f"fog volume material MUST have Surface UNCONNECTED (only VolumeScatter -> Volume); "
+                f"cylinders/cones default along Z (rotate X=-90 for +Y forward); "
+                f"never mat.transmission (use bsdf.inputs['Transmission Weight']); 4-tuple RGBA colors; "
+                f"set_interpolation(obj, data_path, 'BEZIER'|'LINEAR'); guard scene.node_tree.\n\n"
+                f"PREVIOUS SCRIPT:\n{last_code[:18000]}\n\n"
+                f"Output ONLY the complete fixed Python script (no markdown fences)."
+            )
+        code = _fetch_code_from_ai(anim_sys, prompt_in)
+        if not code:
+            last_err = "All AI providers failed to return animation code"
+            continue
 
-    logger.warning(f"[BlenderAnim AI] Validation failed: {err[:200]} — retrying once")
-    retry_user = (
-        user_msg
-        + f"\n\nCRITICAL FIX REQUIRED: Previous attempt failed with:\n{err[:500]}\n"
-        "Use set_interpolation(obj, data_path, 'BEZIER'), radius/radius1/radius2, view_layer, no forbidden imports."
-    )
-    code2 = _fetch_code_from_ai(_ANIM_AI_SYSTEM_PROMPT, retry_user)
-    if code2:
-        code2 = sanitize_blender_code(code2, allow_save=False, strict=False)
-        is_valid2, err2 = _validate_blender_code(code2)
-        if is_valid2:
-            return code2
-        raise RuntimeError(f"AI animation code failed validation: {err2[:200]}")
+        code = sanitize_blender_code(code, allow_save=False, strict=False)
+        is_valid, err = _validate_blender_code(code)
+        if is_valid:
+            if err != "blender_not_found":
+                logger.success(f"[BlenderAnim AI] Animation code validated on attempt {attempt}/{max_attempts}")
+            return code
+        last_err = err
+        if not last_code or len(code) >= max(1500, int(len(last_code) * 0.5)):
+            last_code = code
+        logger.warning(f"[BlenderAnim AI] Attempt {attempt} validation failed: {err[:1200]}")
 
-    raise RuntimeError("[BlenderAnim AI] Failed to generate valid animation code")
+    raise RuntimeError(f"AI animation code failed validation after {max_attempts} attempts: {last_err[:500]}")

@@ -114,6 +114,7 @@ def test_animation_options_dynamics_viewport_and_render_formats():
         enable_rigidbody=True,
         enable_particles=True,
         enable_cloth=True,
+        use_ai=False,
     )
     ast.parse(script_mp4)
     assert "scene.render.fps  = 30" in script_mp4
@@ -129,6 +130,7 @@ def test_animation_options_dynamics_viewport_and_render_formats():
         "bouncing ball",
         render=True,
         render_format="PNG_SEQUENCE",
+        use_ai=False,
     )
     ast.parse(script_seq)
     assert "animation=True" in script_seq
@@ -136,18 +138,30 @@ def test_animation_options_dynamics_viewport_and_render_formats():
 
 
 def test_unified_blender_generator_routing_preserves_static_and_routes_animation():
-    with patch("ice.blender_animation.generate_blender_animation_ai", side_effect=RuntimeError("offline")), \
-         patch("ice.blender_ai_codegen.generate_blender_code_ai", return_value=None):
-        # Simple animation prompt routes to deterministic template; 7+ words route to AI/generic
-        anim_script = build_pro_blender_script("bouncing ball animation")
-        assert "BouncingBall" in anim_script
-        assert "keyframe_insert" in anim_script
+    # Explicit offline template mode (`use_ai=False`) still works deterministically
+    anim_script = build_pro_blender_script("bouncing ball animation", use_ai=False)
+    assert "BouncingBall" in anim_script
+    assert "keyframe_insert" in anim_script
 
-        anim_unified = build_blender_script("create a character walk cycle animation")
-        assert "CharacterPelvis" in anim_unified
+    anim_unified = build_blender_animation_script("create a character walk cycle animation", use_ai=False)
+    assert "CharacterPelvis" in anim_unified
 
-        static_script = build_pro_blender_script("create a coffee cup in blender")
-        assert "CeramicMug" in static_script
+    static_script = build_pro_blender_script("create a coffee cup in blender", use_ai=False)
+    assert "CeramicMug" in static_script
+
+    # Default full-AI mode (`use_ai=True`) MUST raise instead of silently returning fake spheres/sculptures
+    with patch("ice.blender_animation.generate_blender_animation_ai", side_effect=RuntimeError("offline")):
+        with pytest.raises(RuntimeError, match="offline"):
+            build_pro_blender_script("bouncing ball animation", use_ai=True)
+    with patch("ice.blender_ai_codegen.generate_blender_code_ai", side_effect=RuntimeError("offline")):
+        with pytest.raises(RuntimeError, match="offline"):
+            build_pro_blender_script("create a coffee cup in blender", use_ai=True)
+
+
+def test_act_run_blender_script_never_uses_fallback_sculpture():
+    act_src = Path("D:/ice/ice/act.py").read_text(encoding="utf-8")
+    assert "_generate_fallback_sculpture" not in act_src
+    assert "--python-exit-code" in act_src
 
 
 def test_blender_expert_prompt_has_animation_shortcuts():
@@ -263,6 +277,7 @@ def test_real_blender_headless_smoke_animation_and_png_render(tmp_path):
         render_format="PNG",
         fps=24,
         end_frame=24,
+        use_ai=False,
     )
     assert res["success"] is True, res["message"]
     assert Path(res["blend_path"]).exists()
@@ -326,8 +341,8 @@ def test_python_game_generation_validates_with_tkinter_fallback(tmp_path):
 
 
 def test_blender_3d_game_generation(tmp_path):
-    with patch("ice.blender_ai_codegen.generate_blender_code_ai", return_value=None):
-        res = build_game("create an interactive 3d game in blender", output_dir=str(tmp_path), open_browser=False)
+    with patch("ice.blender_ai_codegen.generate_blender_code_ai", side_effect=RuntimeError("offline")):
+        res = build_game("create an interactive 3d game in blender", output_dir=str(tmp_path), open_browser=False, prefer_ai=False)
     assert res["success"] is True
     assert res["game_type"] == "blender_3d_game"
     assert Path(res["game_path"]).exists()

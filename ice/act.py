@@ -1017,18 +1017,12 @@ def _run_blender_script(params: dict[str, Any]) -> bool:
 
     def _background_worker():
         import subprocess
-        full_code = f"""import bpy
-import sys
-
-try:
-{chr(10).join('    ' + line for line in script_code.split(chr(10)))}
-
-    bpy.ops.wm.save_as_mainfile(filepath=r"{output_path}")
-    print("SUCCESS: File saved to {output_path}")
-except Exception as e:
-    print("ERROR:", str(e))
-    sys.exit(1)
-"""
+        full_code = (
+            "import bpy\n"
+            + script_code
+            + f'\n\nbpy.ops.wm.save_as_mainfile(filepath=r"{output_path}")\n'
+            + f'print("SUCCESS: File saved to {output_path}")\n'
+        )
         with open(script_path, "w", encoding="utf-8") as f:
             f.write(full_code)
 
@@ -1041,7 +1035,7 @@ except Exception as e:
         logger.info("[Act] Running headless Blender script in background thread...")
         try:
             res = subprocess.run(
-                [blender_path, "-b", "-P", script_path],
+                [blender_path, "-b", "--python-exit-code", "1", "-P", script_path],
                 cwd=blender_cwd,
                 capture_output=True,
                 text=True,
@@ -1050,47 +1044,25 @@ except Exception as e:
             )
             success = (res.returncode == 0) and os.path.exists(output_path.replace("/", "\\"))
             if not success:
-                logger.warning(
-                    f"[Act] Primary Blender script failed (code={res.returncode}). Output: {(res.stderr or res.stdout)[:300]}"
+                err_out = (res.stderr or res.stdout or "").strip()
+                logger.error(
+                    f"[Act] Blender AI script failed (code={res.returncode}). "
+                    f"NOT substituting a hardcoded fallback sculpture. Error tail:\n{err_out[-1200:]}"
                 )
-                # Fallback to guaranteed clean pro sculpture
-                from ice.blender_generator import _generate_fallback_sculpture
-                fallback_script = _generate_fallback_sculpture("3D Asset").strip()
-                fb_code = f"""import bpy
-import sys
-try:
-{chr(10).join('    ' + line for line in fallback_script.split(chr(10)))}
-    bpy.ops.wm.save_as_mainfile(filepath=r"{output_path}")
-except Exception as e:
-    sys.exit(1)
-"""
-                with open(script_path, "w", encoding="utf-8") as f:
-                    f.write(fb_code)
-                res_fb = subprocess.run(
-                    [blender_path, "-b", "-P", script_path],
-                    cwd=blender_cwd,
-                    capture_output=True,
-                    text=True,
-                    timeout=30,
-                    creationflags=subprocess.CREATE_NO_WINDOW,
-                )
-                success = (res_fb.returncode == 0) and os.path.exists(output_path.replace("/", "\\"))
+                say("I couldn't finish building that 3D model in Blender, sir — the generated script hit an error.")
+                return
 
-            if success:
-                logger.success(f"[Act] 3D model generated at {output_path}. Launching Blender GUI...")
-                say("Your 3D model is ready, sir. I've opened it in Blender.")
-                try:
-                    subprocess.Popen(
-                        [blender_path, output_path.replace("/", "\\")],
-                        cwd=blender_cwd,
-                        creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
-                    )
-                except Exception as launch_err:
-                    logger.warning(f"[Act] Direct Blender GUI launch failed ({launch_err}), trying os.startfile")
-                    os.startfile(output_path.replace("/", "\\"))
-            else:
-                logger.error("[Act] Both primary and fallback Blender scripts failed to produce output file.")
-                say("I was unable to complete the 3D model in Blender, sir.")
+            logger.success(f"[Act] 3D model generated at {output_path}. Launching Blender GUI...")
+            say("Your 3D model is ready, sir. I've opened it in Blender.")
+            try:
+                subprocess.Popen(
+                    [blender_path, output_path.replace("/", "\\")],
+                    cwd=blender_cwd,
+                    creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
+                )
+            except Exception as launch_err:
+                logger.warning(f"[Act] Direct Blender GUI launch failed ({launch_err}), trying os.startfile")
+                os.startfile(output_path.replace("/", "\\"))
 
         except subprocess.TimeoutExpired:
             logger.error("[Act] Headless Blender execution timed out after 120s.")
