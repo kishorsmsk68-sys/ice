@@ -20,7 +20,9 @@ Design: Minimal, rounded pill (Google Spotlight / Siri Bar style)
 
 from __future__ import annotations
 
+import json
 import math
+from pathlib import Path
 import queue
 import threading
 import time
@@ -42,7 +44,7 @@ try:
     from PySide6.QtWidgets import (
         QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
         QPushButton, QGraphicsDropShadowEffect, QFrame, QSizePolicy,
-        QScrollArea, QGraphicsOpacityEffect, QSpacerItem
+        QScrollArea, QGraphicsOpacityEffect, QSpacerItem, QProgressBar
     )
     _PYSIDE_OK = True
 except ImportError:
@@ -57,7 +59,9 @@ except ImportError:
         def dismiss(self): pass
         def hide_for_task(self, *a, **kw): return True
         def restore_after_task(self): pass
-        def request_approval(self, *a, **kw): return True
+        def request_approval(self, *a, **kw):
+            logger.warning("[FloatingUI] Headless fallback: denying approval request by default (fail-safe).")
+            return False
         def emit(self, *a, **kw): pass
         def set_amplitude(self, *a, **kw): pass
         def set_live_transcript(self, *a, **kw): pass
@@ -68,24 +72,26 @@ except ImportError:
 
 
 if _PYSIDE_OK:
-    # ── Colour Palette ────────────────────────────────────────────────────────────
+    # ── Studio Obsidian Palette (Human-Crafted Minimalist Aesthetic) ─────────
 
-    _NAVY        = "#060d18"
-    _NAVY_LIGHT  = "#0f1d33"
-    _NAVY_LIFT   = "#152a47"
-    _ACCENT      = "#5bc8ff"
-    _ACCENT2     = "#8b5cf6"
-    _ACCENT3     = "#c084fc"
-    _GREEN       = "#34d399"
-    _YELLOW      = "#fbbf24"
-    _RED         = "#fb7185"
-    _TEXT        = "#eaf6ff"
-    _TEXT2       = "#8eb3d4"
-    _TEXT3       = "#5a7894"
-    _MUTED       = "#3a4f64"
-    _BORDER_BASE = "#1e3450"
+    _NAVY        = "#0b0d13"   # Matte Obsidian base
+    _NAVY_LIGHT  = "#12161f"   # Slate glass surface
+    _NAVY_LIFT   = "#181e2b"   # Elevated card surface
+    _ACCENT      = "#0ea5e9"   # Crisp Electric Cyan
+    _ACCENT2     = "#38bdf8"   # Sky Blue highlight
+    _ACCENT3     = "#0284c7"   # Deep Cyan
+    _BLUE        = "#3b82f6"   # Vibrant Blue
+    _GREEN       = "#10b981"   # Verified Emerald
+    _YELLOW      = "#f59e0b"   # Amber Confirmation
+    _RED         = "#f43f5e"   # Rose Destructive
+    _TEXT        = "#f8fafc"   # High-contrast Crisp White
+    _TEXT2       = "#94a3b8"   # Slate Grey secondary
+    _TEXT3       = "#64748b"   # Muted metadata
+    _MUTED       = "#334155"   # Inactive elements
+    _BORDER_BASE = "#1e293b"   # Hairline glass frame
     _WHITE       = "#ffffff"
-    _FONT        = "'Segoe UI', 'SF Pro Display', Arial, sans-serif"
+    _FONT        = "'Segoe UI Variable', 'Segoe UI', -apple-system, BlinkMacSystemFont, Arial, sans-serif"
+    _MONO_FONT   = "'JetBrains Mono', 'Consolas', 'Cascadia Code', monospace"
 
     def rgba(hex_color: str, alpha: float) -> str:
         h = hex_color.lstrip("#")
@@ -112,7 +118,7 @@ if _PYSIDE_OK:
             self._smooth    = 0.0
             self._phase     = 0.0
             self.is_listening = False
-            self._bars      = 20
+            self._bars      = 18
             self._timer     = QTimer(self)
             self._timer.timeout.connect(self._tick)
             self._timer.start(28)
@@ -137,11 +143,11 @@ if _PYSIDE_OK:
                 if self.is_listening and self._smooth > 0.01:
                     hv = 2 + factor * self._smooth * (h - 4) * (0.4 + 0.6 * phase)
                     c  = lerp_color(QColor(_ACCENT), QColor(_ACCENT2), i / max(n - 1, 1))
-                    c.setAlpha(int(160 + 95 * factor * self._smooth))
+                    c.setAlpha(int(170 + 85 * factor * self._smooth))
                 else:
                     hv = 1.8 + factor * 1.2
                     c  = QColor(_MUTED)
-                    c.setAlpha(70)
+                    c.setAlpha(60)
                 x = sx + i * (bw + gap)
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(c)
@@ -152,6 +158,7 @@ if _PYSIDE_OK:
     class SignalRelay(QObject):
         wake_triggered   = Signal()          # wake word detected → show pill
         task_started     = Signal()          # keep pill alive while task runs
+        hide_for_task_requested = Signal(object) # object is a threading.Event
         approval_needed  = Signal(dict)      # show approval card
         task_done        = Signal(str)       # show result and stay visible
         mic_activated    = Signal()          # highlight mic
@@ -160,6 +167,7 @@ if _PYSIDE_OK:
         transcript_update= Signal(str)
         type_requested   = Signal(str)
         interaction_started = Signal()      # typing, mic use, or speech began
+        step_progress    = Signal(float)     # visual step progress indicator
 
     # ── Message card: slide-up + fade ────────────────────────────────────────────
 
@@ -169,6 +177,8 @@ if _PYSIDE_OK:
         def __init__(self, text: str, card_type: str = "response", parent=None):
             super().__init__(parent)
             self.setObjectName("responseCard")
+            self._raw_text = str(text).strip()
+            self.card_type = card_type
             self.setMinimumWidth(0)
             # The host window has a fixed 580px width. A long URL or an
             # unbroken token must never make Qt request a wider top-level
@@ -195,25 +205,61 @@ if _PYSIDE_OK:
             layout.setContentsMargins(18, 14, 18, 12)
             layout.setSpacing(6)
 
-            lbl = QLabel(str(text).strip())
+            # Top row: message content on left, small copy button on right
+            top_row = QHBoxLayout()
+            top_row.setContentsMargins(0, 0, 0, 0)
+            top_row.setSpacing(8)
+
+            lbl = QLabel(self._raw_text)
             lbl.setWordWrap(True)
             # Keep long response text from advertising its unwrapped width as
             # a hard minimum and forcing Qt to resize the frameless window.
             lbl.setMinimumWidth(0)
-            lbl.setMaximumWidth(500)
+            lbl.setMaximumWidth(460)
             lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             lbl.setStyleSheet(
                 f"color: {_TEXT}; font-family: {_FONT}; font-size: 14px; "
                 "background: transparent; border: none;"
             )
-            layout.addWidget(lbl)
+            top_row.addWidget(lbl, stretch=1)
+
+            # Small clipboard copy button
+            self.copy_btn = QPushButton("📋", self)
+            self.copy_btn.setObjectName("copyButton")
+            self.copy_btn.setFixedSize(26, 26)
+            self.copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.copy_btn.setToolTip("Copy to clipboard")
+            self.copy_btn.setStyleSheet(
+                f"QPushButton {{ color: {_TEXT2}; background: {rgba(_MUTED, 0.25)}; "
+                f"border: 1px solid {rgba(_BORDER_BASE, 0.4)}; border-radius: 6px; font-size: 11px; }} "
+                f"QPushButton:hover {{ color: {_TEXT}; background: {rgba(_ACCENT, 0.25)}; "
+                f"border: 1px solid {rgba(_ACCENT, 0.5)}; }}"
+            )
+            self.copy_btn.clicked.connect(self._copy_to_clipboard)
+            top_row.addWidget(self.copy_btn, 0, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight)
+
+            layout.addLayout(top_row)
 
             # Opacity effect for fade
             self._oe = QGraphicsOpacityEffect(self)
             self._oe.setOpacity(0.0)
             self.setGraphicsEffect(self._oe)
             self.setMaximumHeight(0)
+
+        def _copy_to_clipboard(self):
+            app = QApplication.instance()
+            if app:
+                clipboard = app.clipboard()
+                if clipboard:
+                    clipboard.setText(self._raw_text)
+            self.copy_btn.setText("✓")
+            QTimer.singleShot(1500, lambda: self.copy_btn.setText("📋") if hasattr(self, "copy_btn") and self.copy_btn else None)
+
+        def copy_text(self) -> str:
+            """Copy card text to clipboard and return it."""
+            self._copy_to_clipboard()
+            return self._raw_text
 
         def animate_in(self):
             self.setMaximumHeight(16_777_215)
@@ -253,6 +299,54 @@ if _PYSIDE_OK:
                 self._anim_h2.finished.connect(on_done)
             self._anim_h2.start()
             self._anim_o2.start()
+
+    # ── Step progress indicator (between cards and pill) ─────────────────────────
+
+    class StepProgressBar(QWidget):
+        """Clean visual progress bar between cards and pill."""
+
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            self.setFixedHeight(4)
+            self.setMaximumWidth(540)
+            self.setMinimumWidth(0)
+            self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            self._progress: float = 0.0
+            self.setVisible(False)
+
+        def set_progress(self, frac: float):
+            self._progress = max(0.0, min(1.0, float(frac)))
+            if self._progress > 0.0:
+                if not self.isVisible():
+                    self.setVisible(True)
+            else:
+                if self.isVisible():
+                    self.setVisible(False)
+            self.update()
+
+        def progress(self) -> float:
+            return self._progress
+
+        def paintEvent(self, ev):
+            if not self.isVisible() or self._progress <= 0.0:
+                return
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            w, h = self.width(), self.height()
+            r = h / 2
+
+            # Subtle background track
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(255, 255, 255, 24))
+            p.drawRoundedRect(QRectF(0, 0, w, h), r, r)
+
+            # Gradient progress fill
+            fill_w = max(h, w * self._progress)
+            grad = QLinearGradient(0, 0, fill_w, 0)
+            grad.setColorAt(0.0, QColor(_ACCENT))
+            grad.setColorAt(1.0, QColor(_ACCENT2))
+            p.setBrush(grad)
+            p.drawRoundedRect(QRectF(0, 0, fill_w, h), r, r)
 
     # ── Pill widget (search bar) ──────────────────────────────────────────────────
 
@@ -407,6 +501,25 @@ if _PYSIDE_OK:
         def _on_enter(self):
             self._on_send()
 
+        def mousePressEvent(self, ev: QMouseEvent):
+            if ev.button() == Qt.MouseButton.LeftButton:
+                win = self.window()
+                if win and hasattr(win, "mousePressEvent") and win is not self:
+                    win.mousePressEvent(ev)
+            super().mousePressEvent(ev)
+
+        def mouseMoveEvent(self, ev: QMouseEvent):
+            win = self.window()
+            if win and hasattr(win, "mouseMoveEvent") and win is not self:
+                win.mouseMoveEvent(ev)
+            super().mouseMoveEvent(ev)
+
+        def mouseReleaseEvent(self, ev: QMouseEvent):
+            win = self.window()
+            if win and hasattr(win, "mouseReleaseEvent") and win is not self:
+                win.mouseReleaseEvent(ev)
+            super().mouseReleaseEvent(ev)
+
         def _tick_glow(self):
             if self._is_listening:
                 self._glow_phase = (self._glow_phase + 0.07) % (2 * math.pi)
@@ -520,17 +633,19 @@ if _PYSIDE_OK:
             self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
             self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
 
+            # Drag support & persistent position
+            self._drag_pos: QPoint | None = None
+            self._custom_pos: QPoint | None = None
+
             self._build_ui()
             self.setFixedWidth(580)
+            self._load_position()
             self._connect_relay()
 
             # Poll status from agent thread
             self._poll_timer = QTimer(self)
             self._poll_timer.timeout.connect(self._poll_updates)
             self._poll_timer.start(60)
-
-            # Drag support
-            self._drag_pos: QPoint | None = None
 
         def _build_ui(self):
             outer = QVBoxLayout(self)
@@ -549,6 +664,11 @@ if _PYSIDE_OK:
             self._cards_host.setVisible(False)
             outer.addWidget(self._cards_host)
 
+            # ── Visual Progress Indicator (between cards and pill) ────────────
+            self._step_progress_bar = StepProgressBar(self)
+            self.step_progress_bar = self._step_progress_bar
+            outer.addWidget(self._step_progress_bar)
+
             # ── Pill ──────────────────────────────────────────────────────────
             self._pill = PillWidget(self)
             self._pill.submitted.connect(self._on_submitted)
@@ -564,6 +684,8 @@ if _PYSIDE_OK:
             r = self._relay
             r.wake_triggered.connect(self._on_wake)
             r.task_started.connect(self._on_task_started)
+            if hasattr(r, 'hide_for_task_requested'):
+                r.hide_for_task_requested.connect(self._on_hide_for_task_requested)
             r.approval_needed.connect(self._on_approval_needed)
             r.task_done.connect(self._on_task_done)
             r.listening_update.connect(self._pill.set_listening)
@@ -573,6 +695,13 @@ if _PYSIDE_OK:
             r.mic_activated.connect(lambda: self._pill.set_listening(True))
             r.interaction_started.connect(self._cancel_idle_hide)
             self._pill.interaction_started.connect(self._cancel_idle_hide)
+            if hasattr(r, 'step_progress'):
+                r.step_progress.connect(self.set_step_progress)
+
+        def set_step_progress(self, frac: float):
+            """Update clean visual progress indicator between cards and pill."""
+            if hasattr(self, '_step_progress_bar'):
+                self._step_progress_bar.set_progress(frac)
 
         # ── Relay handlers ────────────────────────────────────────────────────
 
@@ -580,6 +709,7 @@ if _PYSIDE_OK:
             """Wake word detected: slide the pill up from bottom."""
             self._clear_cards()
             self._cards_host.setVisible(False)
+            self.set_step_progress(0.0)
             self._slide_in()
             self._pill.set_listening(True)
             # Keep the wake surface available for the user, but retire it
@@ -590,9 +720,26 @@ if _PYSIDE_OK:
             """Task in progress: immediately hide so it doesn't obstruct."""
             self._cancel_auto_hide()
             self._cancel_idle_hide()
+            self.set_step_progress(0.0)
             self._pill.set_listening(False)
             self._pill.set_amplitude(0.0)
             self._slide_out()
+
+        def _on_hide_for_task_requested(self, done_event: Optional[Any] = None) -> None:
+            """Immediately and synchronously hide the window without animation to prevent visual contamination."""
+            self._cancel_auto_hide()
+            self._cancel_idle_hide()
+            self.set_step_progress(0.0)
+            self._pill.set_listening(False)
+            self._pill.set_amplitude(0.0)
+            if hasattr(self, "_anim_pos_out") and self._anim_pos_out and self._anim_pos_out.state() == QPropertyAnimation.State.Running:
+                self._anim_pos_out.stop()
+            if hasattr(self, "_anim_op_out") and self._anim_op_out and self._anim_op_out.state() == QPropertyAnimation.State.Running:
+                self._anim_op_out.stop()
+            self.setWindowOpacity(0.0)
+            self.hide()
+            if done_event is not None and hasattr(done_event, "set"):
+                done_event.set()
 
         def _on_notification(self, payload: dict):
             """Show notification card, wait for Open/Ignore decision."""
@@ -634,15 +781,43 @@ if _PYSIDE_OK:
             self._add_card(card)
 
         def _on_approval_needed(self, payload: dict):
-            """Show approval card, then wait for user decision."""
+            """Show approval card with visual timeout awareness, then wait for user decision."""
             self._cancel_auto_hide()
             self._slide_in()
             card = ResponseCard(
                 f"⚠  Permission needed\n\n{payload.get('action','Action')}\n{payload.get('reason','')}",
                 card_type="approval"
             )
-            # Buttons
+
+            # Timeout configuration (seconds)
+            timeout_s = float(payload.get("timeout") or payload.get("timeout_s") or 60.0)
+
+            # Timeout progress bar
+            timeout_bar = QProgressBar(card)
+            timeout_bar.setFixedHeight(3)
+            timeout_bar.setTextVisible(False)
+            timeout_bar.setRange(0, 1000)
+            timeout_bar.setValue(1000)
+            timeout_bar.setStyleSheet(f"""
+                QProgressBar {{
+                    background: {rgba(_MUTED, 0.4)};
+                    border: none;
+                    border-radius: 1.5px;
+                }}
+                QProgressBar::chunk {{
+                    background: {_YELLOW};
+                    border-radius: 1.5px;
+                }}
+            """)
+            card.layout().addWidget(timeout_bar)
+            card.timeout_bar = timeout_bar
+
+            # Buttons & timeout label row
             btn_row = QHBoxLayout()
+            timeout_lbl = QLabel(f"Auto-deny in {int(timeout_s)}s", card)
+            timeout_lbl.setStyleSheet(f"color: {_TEXT3}; font-size: 11px; font-family: {_FONT};")
+            card.timeout_lbl = timeout_lbl
+
             deny  = QPushButton("Decline")
             allow = QPushButton("Allow")
             for b in (deny, allow):
@@ -656,7 +831,15 @@ if _PYSIDE_OK:
                 f"QPushButton {{ color: #07111f; background: {_YELLOW}; "
                 "border: 0; border-radius: 16px; padding: 0 18px; font-weight: 700; }"
             )
+
+            timer = QTimer(card)
+            card.timeout_timer = timer
+            remaining_ms = int(timeout_s * 1000)
+            total_ms = remaining_ms
+
             def decide(v: bool):
+                if timer.isActive():
+                    timer.stop()
                 payload["decision"]["value"] = v
                 payload["done"].set()
                 card.animate_out(on_done=lambda: (
@@ -664,16 +847,49 @@ if _PYSIDE_OK:
                     card.deleteLater(),
                     self._slide_out()  # immediately hide after decision
                 ))
+
+            def _on_tick():
+                nonlocal remaining_ms
+                remaining_ms -= 100
+                if remaining_ms <= 0:
+                    timer.stop()
+                    decide(False)
+                    return
+                frac = max(0.0, min(1.0, remaining_ms / total_ms))
+                timeout_bar.setValue(int(frac * 1000))
+                rem_s = math.ceil(remaining_ms / 1000)
+                timeout_lbl.setText(f"Auto-deny in {rem_s}s")
+                if rem_s <= 5:
+                    timeout_lbl.setStyleSheet(f"color: {_RED}; font-size: 11px; font-family: {_FONT}; font-weight: 600;")
+                    timeout_bar.setStyleSheet(f"""
+                        QProgressBar {{ background: {rgba(_MUTED, 0.4)}; border: none; border-radius: 1.5px; }}
+                        QProgressBar::chunk {{ background: {_RED}; border-radius: 1.5px; }}
+                    """)
+
+            timer.timeout.connect(_on_tick)
+            timer.start(100)
+
             deny.clicked.connect(lambda: decide(False))
             allow.clicked.connect(lambda: decide(True))
-            card.layout().addLayout(btn_row)
+
+            btn_row.addWidget(timeout_lbl)
             btn_row.addStretch(1)
             btn_row.addWidget(deny)
             btn_row.addWidget(allow)
+            card.layout().addLayout(btn_row)
             self._add_card(card)
 
         def _on_task_done(self, result_text: str):
             """Show result card and wait 10 minutes for the next task."""
+            result_text = (result_text or "Task complete ✓").strip()
+            self._last_speech = result_text
+            self._clear_cards()
+            self.set_step_progress(0.0)
+            self._slide_in()
+            card = ResponseCard(result_text, card_type="response")
+            self._add_card(card)
+            # Keep the result available for the next command for ten minutes.
+            self._schedule_idle_hide(10 * 60 * 1000)
             result_text = (result_text or "Task complete ✓").strip()
             self._last_speech = result_text
             self._clear_cards()
@@ -731,30 +947,41 @@ if _PYSIDE_OK:
         # ── Slide animations ──────────────────────────────────────────────────
 
         def _slide_in(self):
-            """Appear: anchored to screen bottom, growing upward."""
-            screen = QApplication.primaryScreen().geometry()
+            """Appear: anchored to position, growing upward."""
+            screen = (self.screen() or QApplication.primaryScreen())
+            screen_avail = screen.availableGeometry() if screen else QRect(0, 0, 1920, 1080)
             w = 580
-            x = (screen.width() - w) // 2
             self.setFixedWidth(w)
             # Activate the layout without asking Qt to resize the top-level
             # window to a long card's unconstrained sizeHint width.
             self.layout().activate()
-            h = self.sizeHint().height()
-            y_final = screen.height() - h - 24   # 24px gap from taskbar
+            h = max(self.sizeHint().height(), self.minimumSizeHint().height())
+
+            if self._custom_pos is not None:
+                x = self._custom_pos.x()
+                y_final = self._custom_pos.y()
+            else:
+                x = (screen_avail.width() - w) // 2
+                y_final = screen_avail.bottom() - h - 24
+
+            # Boundary clamp
+            x = max(screen_avail.left(), min(x, screen_avail.right() - w))
+            y_final = max(screen_avail.top(), min(y_final, screen_avail.bottom() - h))
 
             if self.isVisible() and self.windowOpacity() > 0.5:
                 # Already visible — just re-anchor in case height changed
                 self.move(x, y_final)
                 return
 
-            self.move(x, y_final + 60)
+            y_start = min(y_final + 50, screen_avail.bottom() - h)
+            self.move(x, y_start)
             self.setWindowOpacity(0.0)
             self.show()
 
             # Animate position up
             self._anim_pos = QPropertyAnimation(self, b"pos", self)
             self._anim_pos.setDuration(350)
-            self._anim_pos.setStartValue(QPoint(x, y_final + 60))
+            self._anim_pos.setStartValue(QPoint(x, y_start))
             self._anim_pos.setEndValue(QPoint(x, y_final))
             self._anim_pos.setEasingCurve(QEasingCurve.Type.OutCubic)
 
@@ -772,15 +999,13 @@ if _PYSIDE_OK:
             """Slide downward and fade out."""
             if not self.isVisible() or self.windowOpacity() < 0.05:
                 return
-            screen = QApplication.primaryScreen().geometry()
-            w = 580
-            x = (screen.width() - w) // 2
+            x_cur = self.pos().x()
             y_cur = self.pos().y()
 
             self._anim_pos_out = QPropertyAnimation(self, b"pos", self)
             self._anim_pos_out.setDuration(260)
-            self._anim_pos_out.setStartValue(QPoint(x, y_cur))
-            self._anim_pos_out.setEndValue(QPoint(x, y_cur + 55))
+            self._anim_pos_out.setStartValue(QPoint(x_cur, y_cur))
+            self._anim_pos_out.setEndValue(QPoint(x_cur, y_cur + 55))
             self._anim_pos_out.setEasingCurve(QEasingCurve.Type.InCubic)
 
             self._anim_op_out = QPropertyAnimation(self, b"windowOpacity", self)
@@ -825,16 +1050,22 @@ if _PYSIDE_OK:
                 self._auto_hide_timer = None
 
         def _update_window_size(self):
-            """Resize the window, always keeping the bottom edge anchored to screen."""
-            screen = QApplication.primaryScreen().geometry()
+            """Resize the window, keeping position clamped to screen."""
+            screen = (self.screen() or QApplication.primaryScreen())
+            screen_avail = screen.availableGeometry() if screen else QRect(0, 0, 1920, 1080)
             self.layout().activate()
             w = 580
             h = max(self.sizeHint().height(), self.minimumSizeHint().height())
             self.resize(w, h)
-            x = (screen.width() - w) // 2
-            y = screen.height() - h - 24   # 24px gap from taskbar
-            # Clamp so it never goes above screen top
-            y = max(20, y)
+            if self._custom_pos is not None:
+                x = self._custom_pos.x()
+                y = self._custom_pos.y()
+            else:
+                x = (screen_avail.width() - w) // 2
+                y = screen_avail.bottom() - h - 24
+            # Clamp so it never goes off-screen
+            x = max(screen_avail.left(), min(x, screen_avail.right() - w))
+            y = max(screen_avail.top(), min(y, screen_avail.bottom() - h))
             self.move(x, y)
 
         # ── Status polling ────────────────────────────────────────────────────
@@ -861,6 +1092,12 @@ if _PYSIDE_OK:
                         self._pill.set_transcript(text)
                     elif t == "listening":
                         self._pill.set_listening(bool(d))
+                    elif t == "step":
+                        try:
+                            val = float(d if d is not None else 0.0)
+                            self.set_step_progress(val)
+                        except (ValueError, TypeError):
+                            pass
                     elif t == "approval" and isinstance(d, dict):
                         self._on_approval_needed(d)
                     elif t == "notification" and isinstance(d, dict):
@@ -868,6 +1105,7 @@ if _PYSIDE_OK:
                     elif t in ("done", "idle"):
                         self._pill.set_listening(False)
                         self._pill.set_amplitude(0.0)
+                        self.set_step_progress(0.0)
 
             # Pull speech from status_provider for result cards
             if self.status_provider:
@@ -883,7 +1121,35 @@ if _PYSIDE_OK:
                         self._add_card(card)
                         self._cancel_idle_hide()
 
-        # ── Drag ──────────────────────────────────────────────────────────────
+        # ── Drag & Boundary Enforcement & Persistent Position ─────────────
+
+        def _save_position(self):
+            try:
+                pos_file = Path.home() / ".ice" / "ui_position.json"
+                pos_file.parent.mkdir(parents=True, exist_ok=True)
+                p = self.pos()
+                data = {"x": p.x(), "y": p.y()}
+                pos_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
+                self._custom_pos = QPoint(p.x(), p.y())
+            except Exception as exc:
+                logger.warning(f"[FloatingUI] Failed to save position: {exc}")
+
+        def _load_position(self):
+            try:
+                pos_file = Path.home() / ".ice" / "ui_position.json"
+                if pos_file.is_file():
+                    data = json.loads(pos_file.read_text(encoding="utf-8"))
+                    x = int(data.get("x", 0))
+                    y = int(data.get("y", 0))
+                    screen = (self.screen() or QApplication.primaryScreen())
+                    if screen:
+                        geom = screen.availableGeometry()
+                        x = max(geom.left(), min(x, geom.right() - 100))
+                        y = max(geom.top(), min(y, geom.bottom() - 52))
+                    self._custom_pos = QPoint(x, y)
+                    self.move(self._custom_pos)
+            except Exception as exc:
+                logger.warning(f"[FloatingUI] Failed to load position: {exc}")
 
         def mousePressEvent(self, ev: QMouseEvent):
             if ev.button() == Qt.MouseButton.LeftButton:
@@ -892,11 +1158,26 @@ if _PYSIDE_OK:
         def mouseMoveEvent(self, ev: QMouseEvent):
             if self._drag_pos:
                 delta = ev.globalPosition().toPoint() - self._drag_pos
-                self.move(self.pos() + delta)
+                new_pos = self.pos() + delta
+                # Drag boundary enforcement: clamp pos so pill cannot be dragged off-screen
+                screen = (self.screen() or QApplication.primaryScreen())
+                if screen:
+                    geom = screen.availableGeometry()
+                    min_x = geom.left()
+                    max_x = max(min_x, geom.right() - self.width() + 1)
+                    min_y = geom.top()
+                    max_y = max(min_y, geom.bottom() - self.height() + 1)
+                    clamped_x = max(min_x, min(new_pos.x(), max_x))
+                    clamped_y = max(min_y, min(new_pos.y(), max_y))
+                    self.move(clamped_x, clamped_y)
+                else:
+                    self.move(new_pos)
                 self._drag_pos = ev.globalPosition().toPoint()
 
         def mouseReleaseEvent(self, ev: QMouseEvent):
-            self._drag_pos = None
+            if self._drag_pos is not None:
+                self._drag_pos = None
+                self._save_position()
 
         # ── Public helpers (called from FloatingUI thread-safe wrapper) ────────
 
@@ -964,12 +1245,15 @@ if _PYSIDE_OK:
                     self._relay,
                 )
 
-                screen = self._app.primaryScreen().geometry()
-                w = 580
-                x = (screen.width() - w) // 2
-                y = screen.height() - 140
-                self._window.setFixedWidth(w)
-                self._window.move(x, y)
+                if self._window._custom_pos is not None:
+                    self._window.move(self._window._custom_pos)
+                else:
+                    screen = self._app.primaryScreen().geometry()
+                    w = 580
+                    x = (screen.width() - w) // 2
+                    y = screen.height() - 140
+                    self._window.setFixedWidth(w)
+                    self._window.move(x, y)
                 self._window.setWindowOpacity(0.0)
                 self._window.hide()
 
@@ -1010,7 +1294,12 @@ if _PYSIDE_OK:
             if not self._ready.wait(timeout=timeout_s) or not self._relay:
                 return False
             self._restore_after_task = True
-            self._relay.task_started.emit()
+            if hasattr(self._relay, "task_started"):
+                self._relay.task_started.emit()
+            if hasattr(self._relay, "hide_for_task_requested"):
+                done_event = threading.Event()
+                self._relay.hide_for_task_requested.emit(done_event)
+                return done_event.wait(timeout=timeout_s)
             return True
 
         def restore_after_task(self, result_text: str = "") -> None:
@@ -1047,8 +1336,11 @@ if _PYSIDE_OK:
             if self._relay:
                 self._relay.interaction_started.emit()
 
-        def set_step_progress(self, step: int, total: int) -> None:
-            self.emit("step", step / max(total, 1))
+        def set_step_progress(self, step: int | float, total: int | float = 1) -> None:
+            frac = max(0.0, min(1.0, float(step) / max(float(total), 1e-6)))
+            self.emit("step", frac)
+            if self._relay:
+                self._relay.step_progress.emit(frac)
 
         def type_transcript(self, text: str) -> None:
             if not self._ready.wait(timeout=1.0) or not self._window:
@@ -1061,17 +1353,26 @@ if _PYSIDE_OK:
             # Compatibility alias; this now only fills the pill.
             self.type_transcript(text)
 
-        def request_approval(self, action: str, params: dict, reason: str) -> bool:
+        def request_approval(
+            self,
+            action: str,
+            params: dict,
+            reason: str,
+            timeout: float = 60.0,
+            timeout_s: float | None = None,
+        ) -> bool:
             if not self._ready.wait(timeout=1.0):
                 logger.error(f"[FloatingUI] Approval UI unavailable; denying: {action}")
                 return False
+            effective_timeout = float(timeout_s if timeout_s is not None else timeout)
             done     = threading.Event()
             decision = {"value": False}
             self.emit("approval", {
                 "action": action, "params": params, "reason": reason,
+                "timeout": effective_timeout,
                 "done": done, "decision": decision,
             })
-            if not done.wait(timeout=600.0):
+            if not done.wait(timeout=effective_timeout + 2.0):
                 logger.warning(f"[FloatingUI] Approval timed out; denying: {action}")
                 return False
             return bool(decision["value"])

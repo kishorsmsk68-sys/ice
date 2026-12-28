@@ -1,78 +1,61 @@
 import queue
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 from ice.floating_ui import FloatingUI
 
 
-class _Root:
+class _MockSignal:
     def __init__(self):
-        self.withdrawn = False
-        self.shown = False
-        self.geometry_value = ""
-        self.x = 20
-        self.y = 18
+        self.emitted = False
+        self.last_arg = None
 
-    def after(self, _delay, callback):
-        callback()
+    def emit(self, *args):
+        self.emitted = True
+        if args:
+            self.last_arg = args[0]
 
-    def withdraw(self):
-        self.withdrawn = True
 
-    def deiconify(self):
-        self.shown = True
-
-    def wm_attributes(self, *_args):
-        pass
-
-    def lift(self):
-        pass
-
-    def update_idletasks(self):
-        pass
-
-    def winfo_x(self):
-        return self.x
-
-    def winfo_y(self):
-        return self.y
-
-    def winfo_screenwidth(self):
-        return 1920
-
-    def winfo_screenheight(self):
-        return 1080
-
-    def winfo_width(self):
-        return 620
-
-    def winfo_height(self):
-        return 118
-
-    def geometry(self, value):
-        self.geometry_value = value
+class _MockRelay:
+    def __init__(self):
+        self.task_started = _MockSignal()
+        self.task_done = _MockSignal()
+        self.wake_triggered = _MockSignal()
+        self.show_requested = _MockSignal()
 
 
 def test_task_visibility_hides_then_restores_the_overlay():
     ui = FloatingUI(queue.Queue())
-    ui.root = _Root()
+    relay = _MockRelay()
+    ui._relay = relay
     ui._ready.set()
 
+    # When hide_for_task is called, it should signal task_started and set _restore_after_task
     assert ui.hide_for_task()
-    assert ui.root.withdrawn
-    assert not ui._visible
+    assert ui._restore_after_task is True
+    assert relay.task_started.emitted is True
 
-    ui.restore_after_task()
+    # When restore_after_task is called, it should signal task_done and reset _restore_after_task
+    ui.restore_after_task(result_text="Done, sir")
 
-    assert ui.root.shown
-    assert ui._visible
+    assert ui._restore_after_task is False
+    assert relay.task_done.emitted is True
+    assert relay.task_done.last_arg == "Done, sir"
 
 
-def test_drag_uses_a_valid_position_only_geometry_string():
+def test_hide_for_task_returns_false_when_not_ready():
     ui = FloatingUI(queue.Queue())
-    ui.root = _Root()
-    ui._drag_x = 10
-    ui._drag_y = 10
+    # Not ready and no relay -> should return False gracefully
+    assert ui.hide_for_task(timeout_s=0.01) is False
+    assert ui._restore_after_task is False
 
-    ui._do_drag(SimpleNamespace(x_root=300, y_root=200))
 
-    assert ui.root.geometry_value == "+290+190"
+def test_restore_after_task_noop_if_not_hidden():
+    ui = FloatingUI(queue.Queue())
+    relay = _MockRelay()
+    ui._relay = relay
+    ui._ready.set()
+    ui._restore_after_task = False
+
+    ui.restore_after_task(result_text="Should not emit")
+    assert relay.task_done.emitted is False

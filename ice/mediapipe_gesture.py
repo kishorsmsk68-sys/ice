@@ -72,9 +72,24 @@ class MediaPipeGestureSource:
         payload = {"hands": [], "settings": {"smoothing": 0.72, "sensitivity": 1.35, "activeArea": 0.72, "orbitAction": orbit_action}}
         for landmarks in landmark_sets:
             index_tip = landmarks[8]
+            index_pip = landmarks[6]
             thumb_tip = landmarks[4]
+            wrist = landmarks[0]
+            middle_mcp = landmarks[9]
+
+            # Euclidean distance between index tip and thumb tip
             distance = _distance(index_tip, thumb_tip)
             
+            # Scale-invariant normalization: hand scale is wrist-to-middle MCP distance
+            hand_scale = max(0.05, _distance(wrist, middle_mcp))
+            pinch_ratio = distance / hand_scale
+            is_pinching = (pinch_ratio < 0.28) or (distance < 0.055)
+
+            # Anti-jitter tracking point: blend index tip (75%) and index PIP (25%)
+            # This eliminates the sudden cursor jump when index finger curls to touch thumb.
+            track_x = 0.75 * index_tip.x + 0.25 * index_pip.x
+            track_y = 0.75 * index_tip.y + 0.25 * index_pip.y
+
             # Finger extension checks (comparing tip y to PIP joint y)
             index_up = landmarks[8].y < landmarks[6].y
             middle_up = landmarks[12].y < landmarks[10].y
@@ -89,9 +104,9 @@ class MediaPipeGestureSource:
             # Fist / Grab gesture: all four fingers curled down (Standard 3D grab & orbit)
             is_fist = index_down and middle_down and ring_down and pinky_down
             # Open palm gesture: all four fingers extended up
-            is_open_palm = index_up and middle_up and ring_up and pinky_up and distance >= 0.065
+            is_open_palm = index_up and middle_up and ring_up and pinky_up and not is_pinching
             # Two-finger scroll: Index and Middle up, Ring and Pinky down
-            is_scroll = index_up and middle_up and ring_down and pinky_down and distance >= 0.065
+            is_scroll = index_up and middle_up and ring_down and pinky_down and not is_pinching
 
             # Determine gesture mode
             if is_fist or is_open_palm:
@@ -107,12 +122,16 @@ class MediaPipeGestureSource:
             palm_y = (landmarks[0].y + landmarks[5].y + landmarks[17].y) / 3.0
 
             payload["hands"].append({
-                "x": index_tip.x,
-                "y": index_tip.y,
+                "x": track_x,
+                "y": track_y,
+                "raw_x": index_tip.x,
+                "raw_y": index_tip.y,
                 "palm_x": palm_x,
                 "palm_y": palm_y,
                 "pinchDist": distance,
-                "isPinching": distance < 0.065,
+                "pinchRatio": pinch_ratio,
+                "handScale": hand_scale,
+                "isPinching": is_pinching,
                 "isFist": is_fist,
                 "isOpenPalm": is_open_palm,
                 "gesture": gesture_type,

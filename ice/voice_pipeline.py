@@ -29,6 +29,11 @@ CHANNELS = 1
 CHUNK_FRAMES = 512   # ~32ms per chunk
 DTYPE = np.float32
 
+# Pipeline states
+IDLE = "idle"
+WAKE_PENDING = "wake"
+CAPTURING = "capture"
+
 
 # ── DeepFilterNet Wrapper ────────────────────────────────────────────────────────
 
@@ -361,22 +366,80 @@ class VoicePipeline:
             return ""
 
     def _audio_callback(self, indata, frames, time_info, status) -> None:
-        if status:
-            logger.debug(f"[VoicePipeline] Audio status: {status}")
-        chunk = indata.copy().flatten().astype(DTYPE)
         try:
-            self._audio_q.put_nowait(chunk)
-        except queue.Full:
-            # Whisper is processing the previous turn; drop old buffered audio
-            # rather than blocking the sounddevice callback thread.
+            if status:
+                logger.debug(f"[VoicePipeline] Audio status: {status}")
+
+            # ── TTS Echo & Barge-In Guard (Moshi Duplex Hardening) ───────────
+            speaking = False
             try:
-                self._audio_q.get_nowait()
+                from ice.tts_guard import is_speaking
+                speaking = is_speaking()
+            except Exception:
+                speaking = False
+
+            chunk = indata.copy().flatten().astype(DTYPE)
+            amp = float(np.abs(chunk).mean())
+
+            if speaking:
+                # While TTS is speaking, inspect chunk for user barge-in before discarding
+                barge_in = False
+                try:
+                    # Check wake-word model
+                    if hasattr(self, "_wake") and self._wake._available and self._wake.detect(chunk):
+                        barge_in = True
+                    elif amp > 0.12 and hasattr(self, "_vad") and self._vad.is_speech(chunk):
+                        self._barge_in_streak = getattr(self, "_barge_in_streak", 0) + 1
+                        if self._barge_in_streak >= 3:  # ~96ms of sustained high-energy speech
+                            barge_in = True
+                    else:
+                        self._barge_in_streak = 0
+                except Exception as b_err:
+                    logger.debug(f"[VoicePipeline] Barge-in evaluation error: {b_err}")
+                    self._barge_in_streak = 0
+
+                if barge_in:
+                    logger.info("[VoicePipeline] 🛑 Voice barge-in detected! Interrupted agent speech.")
+                    try:
+                        from ice.speak import interrupt_speech
+                        from ice.tts_guard import reset_speaking
+                        interrupt_speech()
+                        reset_speaking()
+                    except Exception as int_err:
+                        logger.debug(f"[VoicePipeline] Failed to trigger interrupt: {int_err}")
+
+                    self._barge_in_streak = 0
+                    self._drain_audio_queue()
+                    self.on_wake()
+                    self.on_speech_start()
+                    self._pipeline_state = CAPTURING
+                    # Let barge-in audio chunk proceed to queue
+                else:
+                    # Suppress speaker echo from triggering false wake words
+                    try:
+                        self.on_amplitude(min(amp * 20, 1.0))
+                    except Exception:
+                        pass
+                    return
+
+            try:
                 self._audio_q.put_nowait(chunk)
-            except (queue.Empty, queue.Full):
+            except queue.Full:
+                logger.warning("[VoicePipeline] Audio queue full; dropping old frame under load.")
+                try:
+                    self._audio_q.get_nowait()
+                    self._audio_q.put_nowait(chunk)
+                except (queue.Empty, queue.Full):
+                    pass
+
+            # Report amplitude for waveform display
+            try:
+                self.on_amplitude(min(amp * 20, 1.0))
+            except Exception:
                 pass
-        # Report amplitude for waveform display
-        amp = float(np.abs(chunk).mean())
-        self.on_amplitude(min(amp * 20, 1.0))
+        except Exception as fatal_cb_err:
+            logger.error(f"[VoicePipeline] Unhandled exception in audio callback: {fatal_cb_err}")
+
 
     def _drain_audio_queue(self) -> None:
         """Discard audio captured while Whisper was transcribing the last turn."""
@@ -431,103 +494,107 @@ class VoicePipeline:
                 except queue.Empty:
                     continue
 
-                # Denoise
-                chunk_clean = _denoise(chunk)
-                is_speech = self._vad.is_speech(chunk_clean)
+                try:
+                    # Denoise
+                    chunk_clean = _denoise(chunk)
+                    is_speech = self._vad.is_speech(chunk_clean)
 
-                if self._pipeline_state == IDLE:
-                    if self._wake._available:
-                        # Wake word mode — check every chunk with openwakeword
-                        if self._wake.detect(chunk_clean):
-                            logger.info("[VoicePipeline] Wake word detected!")
-                            self.on_wake()
-                            if is_speech:
-                                self.on_speech_start()
-                                self._pipeline_state = CAPTURING
-                                speech_chunks = [chunk_clean]
-                                silent_streak = 0
-                            else:
-                                self._pipeline_state = WAKE_PENDING
-                                speech_chunks = []
-                                silent_streak = 0
-                    else:
-                        # Fallback: transcribe chunks and search for wake word
-                        if is_speech:
-                            fallback_speech_chunks.append(chunk_clean)
-                            fallback_silent_streak = 0
+                    if self._pipeline_state == IDLE:
+                        if self._wake._available:
+                            # Wake word mode — check every chunk with openwakeword
+                            if self._wake.detect(chunk_clean):
+                                logger.info("[VoicePipeline] Wake word detected!")
+                                self.on_wake()
+                                if is_speech:
+                                    self.on_speech_start()
+                                    self._pipeline_state = CAPTURING
+                                    speech_chunks = [chunk_clean]
+                                    silent_streak = 0
+                                else:
+                                    self._pipeline_state = WAKE_PENDING
+                                    speech_chunks = []
+                                    silent_streak = 0
                         else:
-                            if fallback_speech_chunks:
+                            # Fallback: transcribe chunks and search for wake word
+                            if is_speech:
                                 fallback_speech_chunks.append(chunk_clean)
-                                fallback_silent_streak += 1
-                                if fallback_silent_streak >= SILENT_END:
-                                    if len(fallback_speech_chunks) >= SPEECH_MIN:
-                                        audio = np.concatenate(fallback_speech_chunks)
-                                        text = self._transcribe(audio).lower()
-                                        clean_text = "".join(c for c in text if c.isalnum() or c.isspace())
-                                        wake_word = self._wake.word.replace(" ", "")
-                                        wake_aliases = {wake_word}
-                                        if wake_word == "jarvis":
-                                            wake_aliases.update({"javis", "jarvisai"})
-                                        if any(alias in clean_text.replace(" ", "") for alias in wake_aliases):
-                                            logger.info(f"[VoicePipeline] Fallback Wake word detected in: '{text}'")
-                                            self.on_wake()
-                                            self._pipeline_state = WAKE_PENDING
-                                            speech_chunks = []
-                                            silent_streak = 0
-                                    fallback_speech_chunks = []
-                                    fallback_silent_streak = 0
+                                fallback_silent_streak = 0
+                            else:
+                                if fallback_speech_chunks:
+                                    fallback_speech_chunks.append(chunk_clean)
+                                    fallback_silent_streak += 1
+                                    if fallback_silent_streak >= SILENT_END:
+                                        if len(fallback_speech_chunks) >= SPEECH_MIN:
+                                            audio = np.concatenate(fallback_speech_chunks)
+                                            text = self._transcribe(audio).lower()
+                                            clean_text = "".join(c for c in text if c.isalnum() or c.isspace())
+                                            wake_word = self._wake.word.replace(" ", "")
+                                            wake_aliases = {wake_word}
+                                            if wake_word == "jarvis":
+                                                wake_aliases.update({"javis", "jarvisai"})
+                                            if any(alias in clean_text.replace(" ", "") for alias in wake_aliases):
+                                                logger.info(f"[VoicePipeline] Fallback Wake word detected in: '{text}'")
+                                                self.on_wake()
+                                                self._pipeline_state = WAKE_PENDING
+                                                speech_chunks = []
+                                                silent_streak = 0
+                                        fallback_speech_chunks = []
+                                        fallback_silent_streak = 0
 
-                elif self._pipeline_state == WAKE_PENDING:
-                    # Waiting for speech to start after wake word (or in no-wake-word mode)
-                    if is_speech:
-                        self.on_speech_start()
-                        self._pipeline_state = CAPTURING
-                        speech_chunks = [chunk_clean]
-                        silent_streak = 0
+                    elif self._pipeline_state == WAKE_PENDING:
+                        # Waiting for speech to start after wake word (or in no-wake-word mode)
+                        if is_speech:
+                            self.on_speech_start()
+                            self._pipeline_state = CAPTURING
+                            speech_chunks = [chunk_clean]
+                            silent_streak = 0
 
-                elif self._pipeline_state == CAPTURING:
-                    if is_speech:
-                        speech_chunks.append(chunk_clean)
-                        silent_streak = 0
-                    else:
-                        speech_chunks.append(chunk_clean)
-                        silent_streak += 1
-                        if silent_streak >= SILENT_END:
-                            # End of utterance
-                            if len(speech_chunks) >= SPEECH_MIN:
-                                audio = np.concatenate(speech_chunks)
-                                text = self._transcribe(audio)
-                                _t_clean = text.lower().replace(",", "").replace(".", "").replace("'", "").strip()
-                                if _t_clean in ("thank you", "im sorry", "you") or "im sorry im sorry" in _t_clean:
-                                    text = ""
-                                if text.strip():
-                                    emotion = "neutral"
-                                    if _sb_model is not None:
-                                        try:
-                                            import torch
-                                            tensor = torch.from_numpy(audio).unsqueeze(0).float()
-                                            out_prob, score, index, text_lab = _sb_model.classify_batch(tensor)
-                                            emotion = text_lab[0]
-                                            logger.info(f"[VoicePipeline] Detected emotion: {emotion}")
-                                        except Exception as e:
-                                            pass
-                                            
-                                    # Emotion is optional. Do not contaminate the command text
-                                    # with a synthetic [neutral] prefix when it is disabled.
-                                    text_with_emotion = (
-                                        f"[{emotion}] {text}"
-                                        if _sb_model is not None else text
-                                    )
-                                    logger.info(f"[VoicePipeline] Utterance: '{text_with_emotion}'")
-                                    self.on_utterance(text_with_emotion)
+                    elif self._pipeline_state == CAPTURING:
+                        if is_speech:
+                            speech_chunks.append(chunk_clean)
+                            silent_streak = 0
+                        else:
+                            speech_chunks.append(chunk_clean)
+                            silent_streak += 1
+                            if silent_streak >= SILENT_END:
+                                # End of utterance
+                                if len(speech_chunks) >= SPEECH_MIN:
+                                    audio = np.concatenate(speech_chunks)
+                                    text = self._transcribe(audio)
+                                    _t_clean = text.lower().replace(",", "").replace(".", "").replace("'", "").strip()
+                                    if _t_clean in ("thank you", "im sorry", "you") or "im sorry im sorry" in _t_clean:
+                                        text = ""
+                                    if text.strip():
+                                        emotion = "neutral"
+                                        if _sb_model is not None:
+                                            try:
+                                                import torch
+                                                tensor = torch.from_numpy(audio).unsqueeze(0).float()
+                                                out_prob, score, index, text_lab = _sb_model.classify_batch(tensor)
+                                                emotion = text_lab[0]
+                                                logger.info(f"[VoicePipeline] Detected emotion: {emotion}")
+                                            except Exception as e:
+                                                pass
+                                                
+                                        # Emotion is optional. Do not contaminate the command text
+                                        # with a synthetic [neutral] prefix when it is disabled.
+                                        text_with_emotion = (
+                                            f"[{emotion}] {text}"
+                                            if _sb_model is not None else text
+                                        )
+                                        logger.info(f"[VoicePipeline] Utterance: '{text_with_emotion}'")
+                                        self.on_utterance(text_with_emotion)
+                                    else:
+                                        self.on_silence()
                                 else:
                                     self.on_silence()
-                            else:
-                                self.on_silence()
-                            speech_chunks = []
-                            silent_streak = 0
-                            self._pipeline_state = IDLE if self.require_wake_word else WAKE_PENDING
-                            self._drain_audio_queue()
+                                speech_chunks = []
+                                silent_streak = 0
+                                self._pipeline_state = IDLE if self.require_wake_word else WAKE_PENDING
+                                self._drain_audio_queue()
+                except Exception as loop_err:
+                    logger.error(f"[VoicePipeline] Error in background listening loop: {loop_err}")
+                    time.sleep(0.05)
 
         logger.info("[VoicePipeline] Listening loop stopped.")
 

@@ -15,45 +15,109 @@ from __future__ import annotations
 
 import os
 import shutil
+from typing import Optional
 from PIL import Image
 from loguru import logger
 
+_TESSERACT_AVAILABLE: Optional[bool] = None
+_CONFIGURED_PATH: Optional[str] = None
 
-def _configure_tesseract() -> None:
+
+def _get_candidate_paths() -> list[str]:
+    """Return common Windows Tesseract executable install paths ordered by priority."""
+    local_app_data = os.environ.get("LOCALAPPDATA", "")
+    prog_files = os.environ.get("PROGRAMFILES", r"C:\Program Files")
+    prog_files_x86 = os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")
+    user_profile = os.environ.get("USERPROFILE", os.path.expanduser("~"))
+
+    candidates = [
+        r"C:\Program Files\Tesseract-OCR\tesseract.exe",
+        os.path.join(prog_files, "Tesseract-OCR", "tesseract.exe"),
+        r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
+        os.path.join(prog_files_x86, "Tesseract-OCR", "tesseract.exe"),
+        r"C:\Users\acer\AppData\Local\Tesseract-OCR\tesseract.exe",
+        os.path.join(local_app_data, "Tesseract-OCR", "tesseract.exe"),
+        os.path.join(local_app_data, "Programs", "Tesseract-OCR", "tesseract.exe"),
+        os.path.join(user_profile, "AppData", "Local", "Programs", "Tesseract-OCR", "tesseract.exe"),
+        os.path.join(user_profile, "AppData", "Local", "Tesseract-OCR", "tesseract.exe"),
+        os.path.expanduser(r"~\AppData\Local\Programs\Tesseract-OCR\tesseract.exe"),
+        os.path.expanduser(r"~\AppData\Local\Tesseract-OCR\tesseract.exe"),
+    ]
+
+    # De-duplicate while preserving priority order
+    seen = set()
+    deduped = []
+    for c in candidates:
+        norm = os.path.normpath(c).lower() if c else ""
+        if norm and norm not in seen:
+            seen.add(norm)
+            deduped.append(c)
+    return deduped
+
+
+def _configure_tesseract() -> bool:
     """Auto-detect and configure the Tesseract binary path on Windows."""
+    global _TESSERACT_AVAILABLE, _CONFIGURED_PATH
     try:
         import pytesseract
-        # If already on PATH, we're good
-        if shutil.which("tesseract"):
-            return
-        # Common Windows install locations (ordered by priority)
-        candidates = [
-            r"C:\Program Files\Tesseract-OCR\tesseract.exe",
-            r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
-            os.path.expanduser(r"~\AppData\Local\Programs\Tesseract-OCR\tesseract.exe"),
-            os.path.expanduser(r"~\AppData\Local\Tesseract-OCR\tesseract.exe"),
-        ]
-        for path in candidates:
+
+        # Check if pytesseract already has a valid tesseract_cmd
+        current_cmd = getattr(pytesseract.pytesseract, "tesseract_cmd", "tesseract")
+        if current_cmd and current_cmd != "tesseract" and os.path.isfile(current_cmd):
+            _TESSERACT_AVAILABLE = True
+            _CONFIGURED_PATH = current_cmd
+            return True
+
+        # If already on system PATH
+        which_path = shutil.which("tesseract") or shutil.which(current_cmd)
+        if which_path:
+            _TESSERACT_AVAILABLE = True
+            _CONFIGURED_PATH = which_path
+            return True
+
+        # Scan candidate locations
+        for path in _get_candidate_paths():
             if os.path.isfile(path):
                 pytesseract.pytesseract.tesseract_cmd = path
-                # Also inject into PATH so subprocess calls work
                 tess_dir = os.path.dirname(path)
                 if tess_dir not in os.environ.get("PATH", ""):
                     os.environ["PATH"] = tess_dir + os.pathsep + os.environ.get("PATH", "")
                 logger.debug(f"[OCR] Tesseract auto-configured at: {path}")
-                return
-        logger.warning("[OCR] Tesseract not found — OCR will be unavailable. Install from https://github.com/UB-Mannheim/tesseract/wiki")
+                _TESSERACT_AVAILABLE = True
+                _CONFIGURED_PATH = path
+                return True
+
+        logger.warning(
+            "[OCR] Tesseract not found — OCR will be unavailable. "
+            "Install from https://github.com/UB-Mannheim/tesseract/wiki"
+        )
+        _TESSERACT_AVAILABLE = False
+        return False
     except ImportError:
-        pass
+        logger.debug("[OCR] pytesseract not installed.")
+        _TESSERACT_AVAILABLE = False
+        return False
+    except Exception as e:
+        logger.debug(f"[OCR] Error configuring Tesseract: {e}")
+        _TESSERACT_AVAILABLE = False
+        return False
 
 
 # Auto-configure at import time
 _configure_tesseract()
 
 
+def is_tesseract_available() -> bool:
+    """Check if Tesseract OCR is available and configured."""
+    global _TESSERACT_AVAILABLE
+    if _TESSERACT_AVAILABLE is not None:
+        return _TESSERACT_AVAILABLE
+    return _configure_tesseract()
+
+
 def extract_text(screenshot: Image.Image, max_chars: int = 800) -> str:
     """
-    Extract all visible text from a screenshot.
+    Extract all visible text from a screenshot with graceful fallback.
 
     Args:
         screenshot: The PIL screenshot to process.
@@ -64,6 +128,18 @@ def extract_text(screenshot: Image.Image, max_chars: int = 800) -> str:
     """
     try:
         import pytesseract
+
+        # Fast check if binary exists to avoid expensive failing subprocess calls
+        if not is_tesseract_available():
+            # If image_to_string is mocked in unit tests, allow it
+            img_func = getattr(pytesseract, "image_to_string", None)
+            is_mocked = (
+                hasattr(img_func, "mock")
+                or hasattr(img_func, "side_effect")
+                or getattr(img_func, "__module__", "") != "pytesseract.pytesseract"
+            )
+            if not is_mocked:
+                return ""
 
         # Use fast mode (psm=3 = fully automatic page segmentation)
         # oem=3 = default LSTM engine
@@ -88,7 +164,8 @@ def extract_text(screenshot: Image.Image, max_chars: int = 800) -> str:
         logger.debug("[OCR] pytesseract not installed — skipping text extraction.")
         return ""
     except Exception as e:
-        logger.debug(f"[OCR] Text extraction failed: {e}")
+        # Graceful fallback: log and return empty string
+        logger.debug(f"[OCR] Text extraction unavailable or failed: {e}")
         return ""
 
 

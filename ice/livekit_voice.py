@@ -23,7 +23,9 @@ import io
 import queue
 import threading
 import time
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
+
+from ice.speak import is_speaking as _is_speaking
 
 import numpy as np
 import sounddevice as sd
@@ -31,6 +33,8 @@ from loguru import logger
 
 SAMPLE_RATE = 16_000
 CHUNK_FRAMES = 4_000   # 250ms chunks sent to Deepgram
+SILENCE_FRAME = bytes(3200)          # 1600 int16 samples = 100 ms @ 16 kHz
+KEEPALIVE_INTERVAL_S = 5.0           # keepalive threshold in seconds
 
 # ── Global interrupt flag ─────────────────────────────────────────────────────
 # Set to True when user starts speaking so say() knows to stop playback.
@@ -42,6 +46,11 @@ def interrupt_tts() -> None:
     _interrupt_event.set()
     try:
         sd.stop()
+    except Exception:
+        pass
+    try:
+        from ice.speak import stop_speaking
+        stop_speaking()
     except Exception:
         pass
 
@@ -156,6 +165,7 @@ class DeepgramStreamer:
         self._wake_word = wake_word.lower()
         self._running = False
         self._thread: Optional[threading.Thread] = None
+        self._sender_thread: Optional[threading.Thread] = None
         self._connection = None
         self._audio_q: queue.Queue[bytes] = queue.Queue(maxsize=256)
         self._awake = not require_wake_word  # start awake if no wake word required
@@ -257,17 +267,67 @@ class DeepgramStreamer:
     def _on_close(self, *args, **kwargs) -> None:
         logger.info("[Deepgram] Connection closed.")
 
-    def _audio_loop(self) -> None:
-        """Send queued PCM audio to Deepgram connection."""
-        while self._running:
+    def _audio_loop(self, current_conn: Optional[Any] = None) -> None:
+        """Send queued PCM audio to Deepgram connection.
+
+        TASK A — Acoustic Echo Mute Gate:
+            When ICE TTS is active (`is_speaking()` is True) the live mic
+            audio is replaced with SILENCE so Deepgram never transcribes
+            ICE's own voice.
+
+        TASK B — Keepalive Ping:
+            If no real audio has been sent for >5 s, we inject one silent
+            frame to prevent Deepgram 1011 WebSocket timeout disconnect.
+        """
+        if current_conn is None:
+            current_conn = self._connection
+
+        if current_conn is None:
+            return
+
+        _SILENCE_FRAME = SILENCE_FRAME
+        _KEEPALIVE_S   = KEEPALIVE_INTERVAL_S
+        last_real_audio_time = time.monotonic()
+
+        while self._running and self._connection is current_conn:
             try:
                 chunk = self._audio_q.get(timeout=0.2)
-                if self._connection:
-                    self._connection.send(chunk)
             except queue.Empty:
+                # TASK B: inject keepalive silence if the connection is idle
+                if not (self._running and self._connection is current_conn):
+                    break
+                if time.monotonic() - last_real_audio_time > _KEEPALIVE_S:
+                    try:
+                        current_conn.send(_SILENCE_FRAME)
+                        logger.debug("[Deepgram] Keepalive silent frame sent.")
+                    except Exception as exc:
+                        logger.warning(f"[Deepgram] Keepalive send error: {exc}")
+                        break
+                    finally:
+                        last_real_audio_time = time.monotonic()
                 continue
+
+            if not self._running or self._connection is not current_conn:
+                if self._running and self._connection is not None:
+                    try:
+                        self._audio_q.put_nowait(chunk)
+                    except queue.Full:
+                        pass
+                break
+
+            # TASK A: mute mic during TTS playback
+            if _is_speaking():
+                logger.debug("[Deepgram] Mic muted during TTS.")
+                payload = _SILENCE_FRAME
+            else:
+                payload = chunk
+
+            try:
+                current_conn.send(payload)
+                last_real_audio_time = time.monotonic()
             except Exception as exc:
                 logger.warning(f"[Deepgram] Audio send error: {exc}")
+                break
 
     def _mic_callback(self, indata, frames, time_info, status) -> None:
         if status:
@@ -289,8 +349,8 @@ class DeepgramStreamer:
         client = DeepgramClient(api_key=self._api_key)
 
         options = LiveOptions(
-            model="nova-3",
-            language="en-US",
+            model="nova-2",
+            language="en",
             smart_format=True,
             punctuate=True,
             encoding="linear16",
@@ -307,9 +367,13 @@ class DeepgramStreamer:
         while self._running:
             logger.info("[Deepgram] Connecting to streaming STT…")
             self._connection = None
+            sender: Optional[threading.Thread] = None
 
             try:
-                conn = client.listen.live.v("1")
+                if hasattr(client.listen, "websocket"):
+                    conn = client.listen.websocket.v("1")
+                else:
+                    conn = client.listen.live.v("1")
                 conn.on(LiveTranscriptionEvents.Transcript, self._on_message)
                 conn.on(LiveTranscriptionEvents.Error,      self._on_error)
                 conn.on(LiveTranscriptionEvents.Close,      self._on_close)
@@ -330,8 +394,21 @@ class DeepgramStreamer:
                 retry_delay = min(retry_delay * 2, max_delay)
                 continue
 
+            # Clear any stale audio chunks from previous connection before starting new sender
+            while not self._audio_q.empty():
+                try:
+                    self._audio_q.get_nowait()
+                except queue.Empty:
+                    break
+
             # Start audio sender thread (new one per connection)
-            sender = threading.Thread(target=self._audio_loop, daemon=True, name="dg-audio-sender")
+            sender = threading.Thread(
+                target=self._audio_loop,
+                args=(conn,),
+                daemon=True,
+                name="dg-audio-sender",
+            )
+            self._sender_thread = sender
             sender.start()
 
             # Open mic and keep streaming until connection closes or we are stopped
@@ -347,22 +424,28 @@ class DeepgramStreamer:
                     logger.info("[Deepgram] Microphone open — listening for speech…")
                     while self._running:
                         time.sleep(0.1)
-                        # Detect if the connection died (keepalive timeout / server closed it)
+                        # Detect if the connection died (keepalive timeout / server closed it / sender died)
                         try:
                             if self._connection and not self._connection.is_connected():
                                 logger.warning("[Deepgram] Connection lost — reconnecting…")
+                                break
+                            if sender and not sender.is_alive():
+                                logger.warning("[Deepgram] Audio sender thread exited — reconnecting…")
                                 break
                         except Exception:
                             break
             except Exception as exc:
                 logger.error(f"[Deepgram] Mic stream error: {exc}")
             finally:
+                conn_to_finish = self._connection
+                self._connection = None
+                if sender and sender.is_alive():
+                    sender.join(timeout=0.5)
                 try:
-                    if self._connection:
-                        self._connection.finish()
+                    if conn_to_finish:
+                        conn_to_finish.finish()
                 except Exception:
                     pass
-                self._connection = None
 
             if self._running:
                 logger.info(f"[Deepgram] Reconnecting in {retry_delay}s…")
@@ -385,6 +468,15 @@ class DeepgramStreamer:
 
     def stop(self) -> None:
         self._running = False
+        conn_to_finish = self._connection
+        self._connection = None
+        if self._sender_thread and self._sender_thread.is_alive():
+            self._sender_thread.join(timeout=1.0)
+        try:
+            if conn_to_finish:
+                conn_to_finish.finish()
+        except Exception:
+            pass
         if self._thread:
             self._thread.join(timeout=3.0)
         logger.info("[Deepgram] Streamer stopped.")

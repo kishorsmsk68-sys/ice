@@ -15,14 +15,27 @@ _lock = threading.Lock()
 _last_x = None
 _last_y = None
 _last_pinch = False
-_last_pinch_time = 0
-_pinch_frame_count = 0   # require sustained pinch across N frames before clicking
+_last_pinch_time = 0.0
+_pinch_frame_count = 0
 _dragging = False
-_PINCH_FRAMES_REQUIRED = 3   # debounce accidental one-frame pinches
-_PINCH_THRESHOLD = 0.065     # engage threshold
-_PINCH_RELEASE_THRESHOLD = 0.09  # hysteresis prevents click chatter
-_PINCH_COOLDOWN = 0.5        # seconds between allowed clicks
-_DEAD_ZONE = 3               # pixels - ignore tiny mouse moves to reduce shaking
+
+# Click & Drag Disambiguation State
+_pinch_active = False
+_pinch_start_time = 0.0
+_pinch_start_x = 0.0
+_pinch_start_y = 0.0
+
+# Tuned Gesture Thresholds
+_PINCH_FRAMES_REQUIRED = 2          # Quick 2-frame debounce (~60-100ms) for snappy response
+_PINCH_RATIO_THRESHOLD = 0.30       # Scale-invariant ratio engage threshold
+_PINCH_RATIO_RELEASE = 0.44         # Scale-invariant ratio release threshold
+_PINCH_FALLBACK_THRESHOLD = 0.065   # Engage threshold for raw distance
+_PINCH_FALLBACK_RELEASE = 0.090     # Release threshold for raw distance
+_PINCH_COOLDOWN = 0.25              # Seconds between allowed clicks (enables double clicks)
+_CLICK_ANCHOR_MAX_DISP = 18.0       # Pixels: hand motion within this radius anchors to click
+_DRAG_ENGAGE_DURATION = 0.40        # Seconds: holding pinch beyond this transitions to drag
+_DEAD_ZONE = 2                      # Pixels: ignore micro sensor jitter
+
 _ZOOM_COOLDOWN = 0.12
 _last_zoom_time = 0.0
 _last_scroll_y = None
@@ -33,9 +46,7 @@ _SCROLL_DEAD_ZONE = 0.012
 # Zoom state
 _last_hands_dist = None
 
-# Orbit state.  Orbit is deliberately a separate gesture from pinch-drag:
-# holding the middle mouse button while the pointer moves is the standard
-# viewport-camera orbit control in Blender, CAD tools, and 3D viewers.
+# Orbit state
 _orbiting = False
 _orbit_button = "middle"
 _orbit_modifier = None
@@ -43,7 +54,7 @@ _orbit_modifier = None
 
 def _release_active_buttons() -> None:
     """Release gesture-owned mouse buttons without disturbing user input."""
-    global _dragging, _orbiting, _orbit_button, _orbit_modifier
+    global _dragging, _orbiting, _orbit_button, _orbit_modifier, _pinch_active
     try:
         if _dragging:
             pyautogui.mouseUp(button="left")
@@ -61,6 +72,7 @@ def _release_active_buttons() -> None:
             pass
     _dragging = False
     _orbiting = False
+    _pinch_active = False
 
 
 def _orbit_mapping(action: str) -> tuple[str, str | None]:
@@ -83,7 +95,7 @@ def cancel_gesture_actions() -> None:
 def process_gesture(payload: dict) -> dict:
     global _last_x, _last_y, _last_pinch, _last_pinch_time, _last_hands_dist
     global _pinch_frame_count, _last_zoom_time, _dragging, _last_scroll_y, _last_scroll_time, _orbiting
-    global _orbit_button, _orbit_modifier
+    global _orbit_button, _orbit_modifier, _pinch_active, _pinch_start_time, _pinch_start_x, _pinch_start_y
 
     hands = payload.get("hands", [])
     settings = payload.get("settings", {})
@@ -93,6 +105,7 @@ def process_gesture(payload: dict) -> dict:
         _last_scroll_y = None
         _pinch_frame_count = 0
         _last_pinch = False
+        _pinch_active = False
         return {"status": "no_hands"}
 
     sens = settings.get("sensitivity", 1.5)
@@ -221,10 +234,16 @@ def process_gesture(payload: dict) -> dict:
 
     hx = hand.get("x", 0.5)
     hy = hand.get("y", 0.5)
+
+    # Scale-invariant pinch detection with hysteresis
+    pinch_ratio = hand.get("pinchRatio")
     raw_pinch_dist = hand.get("pinchDist", 1.0)
-    # Hysteresis: once engaged, require a wider release distance.
-    release_threshold = _PINCH_RELEASE_THRESHOLD if _last_pinch else _PINCH_THRESHOLD
-    is_pinching = raw_pinch_dist < release_threshold
+    if pinch_ratio is not None:
+        release_thresh = _PINCH_RATIO_RELEASE if _last_pinch else _PINCH_RATIO_THRESHOLD
+        is_pinching = float(pinch_ratio) < release_thresh
+    else:
+        release_thresh = _PINCH_FALLBACK_RELEASE if _last_pinch else _PINCH_FALLBACK_THRESHOLD
+        is_pinching = float(raw_pinch_dist) < release_thresh
 
     margin = (1.0 - active_area) / 2.0
     
@@ -250,13 +269,17 @@ def process_gesture(payload: dict) -> dict:
             _last_x = target_x
             _last_y = target_y
         
-        alpha = 1.0 - smoothing
-        alpha = max(0.1, min(1.0, alpha))
+        # Adaptive velocity-based smoothing (1€-filter concept):
+        # Fast hand motion -> higher alpha (near-zero lag)
+        # Slow / fine targeting -> lower alpha (eliminates human hand tremor)
+        speed = ((target_x - _last_x) ** 2 + (target_y - _last_y) ** 2) ** 0.5
+        alpha = 0.16 + 0.68 * (speed / (speed + 22.0))
+        alpha = max(0.12, min(0.88, alpha))
         
         current_x = _last_x + alpha * (target_x - _last_x)
         current_y = _last_y + alpha * (target_y - _last_y)
         
-        # Dead zone: only move if change is significant
+        # Dead zone: only update last position if moved beyond micro-jitter threshold
         dx = abs(current_x - _last_x)
         dy = abs(current_y - _last_y)
         if dx > _DEAD_ZONE or dy > _DEAD_ZONE:
@@ -267,36 +290,61 @@ def process_gesture(payload: dict) -> dict:
             current_y = _last_y
 
         try:
-            pyautogui.moveTo(current_x, current_y)
-            
-            # Click requires sustained pinch across multiple consecutive frames
             now = time.time()
             if is_pinching:
                 _pinch_frame_count += 1
             else:
                 _pinch_frame_count = 0
 
-            pinch_ready = _pinch_frame_count >= _PINCH_FRAMES_REQUIRED
-            if pinch_ready and not _last_pinch and (now - _last_pinch_time > _PINCH_COOLDOWN):
-                # Press once and keep holding: moving while pinched drags the
-                # item. Releasing the pinch below completes the drop/click.
-                pyautogui.mouseDown()
-                _dragging = True
+            # ── Pinch Engagement & Click Anchor ──
+            pinch_confirmed = _pinch_frame_count >= _PINCH_FRAMES_REQUIRED
+            if pinch_confirmed and not _pinch_active:
+                if now - _last_pinch_time >= _PINCH_COOLDOWN:
+                    _pinch_active = True
+                    _pinch_start_time = now
+                    _pinch_start_x = current_x
+                    _pinch_start_y = current_y
+                    _dragging = False
+
+            # While pinch is active: distinguish click vs intentional drag
+            if _pinch_active:
+                disp = ((current_x - _pinch_start_x) ** 2 + (current_y - _pinch_start_y) ** 2) ** 0.5
+                
+                if not _dragging:
+                    # If held beyond drag duration or moved past drag radius -> transition to drag
+                    if disp >= _CLICK_ANCHOR_MAX_DISP or (now - _pinch_start_time >= _DRAG_ENGAGE_DURATION):
+                        pyautogui.mouseDown(_pinch_start_x, _pinch_start_y)
+                        _dragging = True
+                        logger.info(f"[Gesture] Drag engaged at ({_pinch_start_x:.0f}, {_pinch_start_y:.0f})")
+                    else:
+                        # Anchor cursor firmly in place: prevents slipping off buttons during pinch
+                        current_x = _pinch_start_x
+                        current_y = _pinch_start_y
+
+            # Move pointer to active position
+            pyautogui.moveTo(current_x, current_y)
+
+            # ── Pinch Release (Click vs Drop) ──
+            if _pinch_active and not is_pinching:
+                if _dragging:
+                    pyautogui.mouseUp()
+                    _dragging = False
+                    logger.info(f"[Gesture] Drag released at ({current_x:.0f}, {current_y:.0f})")
+                else:
+                    # Clean, instantaneous click at the original anchor coordinates
+                    pyautogui.click(_pinch_start_x, _pinch_start_y)
+                    logger.info(f"[Gesture] Precise click triggered at ({_pinch_start_x:.0f}, {_pinch_start_y:.0f})")
+
+                _pinch_active = False
+                _pinch_frame_count = 0
                 _last_pinch_time = now
-                _pinch_frame_count = 0
-                logger.info(f"[Gesture] Drag started at ({current_x:.0f}, {current_y:.0f})")
 
-            if _dragging and not is_pinching:
-                pyautogui.mouseUp()
-                _dragging = False
-                _pinch_frame_count = 0
-                logger.info(f"[Gesture] Drag released at ({current_x:.0f}, {current_y:.0f})")
-
-            _last_pinch = _dragging and is_pinching
+            _last_pinch = is_pinching
         except pyautogui.FailSafeException:
             logger.warning("[Gesture] Failsafe triggered. Resetting to center.")
             _last_x = screen_w / 2
             _last_y = screen_h / 2
+            _release_active_buttons()
         except Exception as e:
             logger.error(f"[Gesture] Error moving mouse: {e}")
 

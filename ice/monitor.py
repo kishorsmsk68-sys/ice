@@ -9,6 +9,11 @@ rendering differences much better than MSE, preventing false positives.
 
 Runs in a daemon thread and fires ANOMALY_DETECTED events only when an
 unexpected screen change happens WHILE the agent is mid-execution.
+
+CPU optimizations (Phase 13):
+- Skip capture entirely when ICE is speaking (TTS gate).
+- Skip comparison when SSIM > 0.98 (screen unchanged, idle).
+- Enforce minimum 1.5 s idle polling interval for integrated GPU relief.
 """
 
 from __future__ import annotations
@@ -23,6 +28,12 @@ from PIL import Image
 
 import ice.capture as capture
 from ice.event_bus import bus, EventType
+
+# Minimum sleep between idle captures — keeps CPU/GPU load low on integrated graphics.
+_MIN_IDLE_INTERVAL: float = 1.5
+
+# SSIM threshold: skip anomaly comparison when the screen is virtually identical.
+_SSIM_SKIP_THRESHOLD: float = 0.98
 
 
 class ScreenMonitor:
@@ -72,15 +83,38 @@ class ScreenMonitor:
 
     def _run(self):
         last_idle_frame: Optional[Image.Image] = None
-        sleep_time = 1.0 / self.fps
+        # Enforce minimum idle interval to reduce CPU/GPU load on integrated graphics.
+        sleep_time = max(_MIN_IDLE_INTERVAL, 1.0 / self.fps)
 
         while not self._stop_event.is_set():
             time.sleep(sleep_time)
 
             try:
+                # --- TTS gate: skip capture entirely while ICE is speaking ---
+                try:
+                    from ice.speak import is_speaking
+                    if is_speaking():
+                        logger.debug("[Monitor] Skipping capture — TTS in progress.")
+                        continue
+                except Exception:
+                    pass  # speak module unavailable; proceed normally
+
                 curr_frame = capture.grab(label="monitor_tick")
 
                 if not self._is_agent_acting:
+                    # --- Idle SSIM gate: skip comparison if screen unchanged ---
+                    if last_idle_frame is not None:
+                        arr_prev = np.array(last_idle_frame.convert("L"))
+                        arr_curr = np.array(curr_frame.convert("L"))
+                        ssim_fn = self._get_ssim()
+                        if ssim_fn == "mse":
+                            mse = float(np.mean((arr_curr.astype(np.float32) - arr_prev.astype(np.float32)) ** 2))
+                            idle_score = 1.0 - (mse / (255.0 * 255.0))
+                        else:
+                            idle_score, _ = ssim_fn(arr_prev, arr_curr, full=True)
+                        if idle_score > _SSIM_SKIP_THRESHOLD:
+                            logger.debug(f"[Monitor] Idle frame unchanged (SSIM={idle_score:.4f}) — skip.")
+                            continue
                     last_idle_frame = curr_frame
                     continue
 
@@ -90,7 +124,7 @@ class ScreenMonitor:
 
                 arr_before = np.array(baseline.convert("L"))
                 arr_after  = np.array(curr_frame.convert("L"))
-                
+
                 ssim_fn = self._get_ssim()
                 if ssim_fn == "mse":
                     mse = float(np.mean((arr_after.astype(np.float32) - arr_before.astype(np.float32)) ** 2))
@@ -98,6 +132,11 @@ class ScreenMonitor:
                 else:
                     # win_size 7 is faster, usually default is 7 or 11
                     score, _ = ssim_fn(arr_before, arr_after, full=True)
+
+                # --- SSIM skip: screen practically identical — nothing to report ---
+                if score > _SSIM_SKIP_THRESHOLD:
+                    logger.debug(f"[Monitor] Screen unchanged during execution (SSIM={score:.4f}) — skip.")
+                    continue
 
                 # Score 1.0 = identical, 0.0 = completely different
                 # A sudden drop below 0.6 usually means a major popup or navigation event occurred.
