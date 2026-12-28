@@ -1,5 +1,7 @@
 # Secrets
 .env
+credentials/
+google_client_secret*.json
 
 # Python
 __pycache__/
@@ -10,10 +12,13 @@ __pycache__/
 venv/
 dist/
 build/
+target/
+.pytest_cache/
 *.egg-info/
 
 # Models & large binaries (store separately / use Git LFS)
 models/
+*.gguf
 *.onnx
 *.bin
 *.pt
@@ -24,8 +29,13 @@ jarvis.onnx
 kokoro*.onnx
 
 # Browser profile data (Playwright / Chrome / Edge state)
-data/
+/data/
+!ice/lab/data/**
+ice/lab/data/__pycache__/
 node_modules/
+
+# Generated runtime artifacts
+outputs/
 
 # Logs & runtime data
 logs/

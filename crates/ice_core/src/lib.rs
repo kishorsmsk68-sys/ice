@@ -26,6 +26,14 @@ fn token_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"[a-z0-9_]{2,}").expect("valid token regex"))
 }
 
+fn sep_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)\s*(?:,\s*(?:and\s+|then\s+)?|\s+and\s+|\s+then\s+|\s+also\s+|\s*&\s*)\s*")
+            .expect("valid sep regex")
+    })
+}
+
 fn secret_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
@@ -295,9 +303,7 @@ fn split_multi_command(text: &str) -> Vec<String> {
     if cleaned.is_empty() {
         return Vec::new();
     }
-    let sep_re = Regex::new(r"(?i)\s*(?:,\s*(?:and\s+|then\s+)?|\s+and\s+|\s+then\s+|\s+also\s+|\s*&\s*)\s*")
-        .expect("valid sep regex");
-    let raw_parts: Vec<String> = sep_re
+    let raw_parts: Vec<String> = sep_re()
         .split(cleaned)
         .map(|s| s.trim().trim_matches('.').trim().to_string())
         .filter(|s| !s.is_empty())
@@ -364,20 +370,81 @@ fn match_skills(prompt: &str, skills: Vec<(String, String)>, top_k: usize) -> Ve
     scored.into_iter().take(top_k).map(|(n, _)| n).collect()
 }
 
-fn is_protected_system_path(path: &std::path::Path) -> bool {
-    let norm = path.to_string_lossy().replace('/', "\\").to_lowercase();
+fn is_protected_system_path_single(path: &std::path::Path) -> bool {
+    let raw = path.to_string_lossy().replace('/', "\\").to_lowercase();
+    // Strip Windows extended-length prefix (\\?\) before checking
+    let norm = raw.strip_prefix("\\\\?\\").unwrap_or(&raw);
     let trimmed = norm.trim_end_matches('\\');
-    if trimmed.len() <= 3 && trimmed.ends_with(':') {
-        return true; // drive root like C:
+    if trimmed.is_empty() {
+        return true;
     }
-    let blocked = [
-        "c:\\windows",
-        "c:\\program files",
-        "c:\\program files (x86)",
-        "c:\\system volume information",
-        "c:\\users\\acer\\.ssh",
-    ];
-    blocked.iter().any(|b| trimmed == *b || trimmed.starts_with(&format!("{}\\", b)))
+    // Extract optional drive prefix (e.g. "c:") and lexically normalize '.' / '..'
+    let (has_drive, rest) = if trimmed.len() >= 2 && trimmed.as_bytes()[1] == b':' {
+        (true, &trimmed[2..])
+    } else {
+        (false, trimmed)
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in rest.split('\\') {
+        match seg {
+            "" | "." => continue,
+            ".." => {
+                parts.pop();
+            }
+            s => parts.push(s),
+        }
+    }
+    // Block drive roots like "c:" or "d:" (or traversal up to root)
+    if parts.is_empty() && has_drive {
+        return true;
+    }
+    if parts.is_empty() {
+        return false;
+    }
+    // Block core Windows system directories on any drive root (e.g. C:\Windows)
+    let top = parts[0];
+    if matches!(
+        top,
+        "windows"
+            | "program files"
+            | "program files (x86)"
+            | "programdata"
+            | "recovery"
+            | "system volume information"
+            | "$recycle.bin"
+            | "perflogs"
+            | "boot"
+    ) {
+        return true;
+    }
+    // Block sensitive user profile dirs for ANY username (<drive>\Users\<user>\...)
+    if parts.len() >= 3 && top == "users" {
+        let user_sub = parts[2];
+        if matches!(user_sub, ".ssh" | ".gnupg" | ".aws" | ".kube") {
+            return true;
+        }
+        if user_sub == ".config" && parts.get(3) == Some(&"gcloud") {
+            return true;
+        }
+    }
+    // Block git metadata directories anywhere
+    if parts.iter().any(|p| *p == ".git") {
+        return true;
+    }
+    false
+}
+
+fn is_protected_system_path(path: &std::path::Path) -> bool {
+    if is_protected_system_path_single(path) {
+        return true;
+    }
+    // Also check canonical target to catch symlinks/junctions pointing at protected paths
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        if is_protected_system_path_single(&canon) {
+            return true;
+        }
+    }
+    false
 }
 
 #[pyfunction]

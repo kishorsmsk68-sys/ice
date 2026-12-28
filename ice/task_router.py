@@ -111,13 +111,45 @@ def try_studio_pipeline(agent: Any, command: str) -> bool:
 
 
 def try_skydive_fast_path(agent: Any, command: str) -> bool:
-    """Handle multi-app opening and native Rust File Explorer ops in <5 ms."""
-    from ice.skydive_engine import execute_multi_open, handle_file_command, split_commands
+    """Handle multi-app opening, native Rust File Explorer ops, and explicit Edge Gemma queries."""
+    from ice.skydive_engine import (
+        execute_multi_open,
+        format_file_result,
+        handle_file_command,
+        split_commands,
+        try_edge_gemma_query,
+    )
 
-    # 1. Native Rust File Explorer operations (list/create/find/safe-delete)
-    fs_res = handle_file_command(command, confirm_delete=False)
+    # 1. Native Rust File Explorer operations (list/create/find/rename/move/safe-delete)
+    try:
+        fs_res = handle_file_command(command, confirm_delete=False)
+    except OSError as exc:
+        msg = f"File Explorer error: {exc}"
+        logger.warning(f"[SkydiveFS] {msg}")
+        agent._ui.emit("chat", msg)
+        agent._ui.emit("done", True)
+        return True
+
     if fs_res is not None:
-        msg = f"File Explorer ({fs_res['action']}): {fs_res}"
+        if (
+            fs_res.get("action") == "safe_delete"
+            and not fs_res.get("ok")
+            and "CONFIRM_REQUIRED" in str(fs_res.get("message", ""))
+        ):
+            confirm_fn = getattr(agent, "_confirm_action", None)
+            if callable(confirm_fn):
+                target = fs_res.get("path", "")
+                approved = bool(
+                    confirm_fn(
+                        "fs_delete",
+                        f"Are you sure you want to permanently delete {target}?",
+                    )
+                )
+                if approved:
+                    fs_res = handle_file_command(command, confirm_delete=True) or fs_res
+                else:
+                    fs_res = {**fs_res, "message": f"Cancelled deleting '{target}'."}
+        msg = format_file_result(fs_res)
         logger.info(f"[SkydiveFS] {msg}")
         agent._ui.emit("chat", msg)
         agent._ui.emit("done", True)
@@ -137,6 +169,14 @@ def try_skydive_fast_path(agent: Any, command: str) -> bool:
                 agent._ui.emit("chat", msg)
                 agent._ui.emit("done", True)
                 return True
+
+    # 3. Explicit local Edge Gemma 4 queries ("ask gemma ...", "describe image <path>")
+    edge_reply = try_edge_gemma_query(command)
+    if edge_reply is not None:
+        logger.info(f"[SkydiveEdge] {edge_reply[:120]}")
+        agent._ui.emit("chat", edge_reply)
+        agent._ui.emit("done", True)
+        return True
     return False
 
 

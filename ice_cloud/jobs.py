@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -39,10 +40,21 @@ class JobRequest(BaseModel):
 
 
 _SENSITIVE_KEYS = {"token", "api_key", "secret", "password", "authorization", "cookie"}
+_FALLBACK_SECRET_RE = re.compile(
+    r"(?i)(sk-[a-z0-9_-]{12,}|hf_[a-z0-9]{12,}|gh[pousr]_[a-z0-9]{12,}|bearer\s+[a-z0-9._+/=-]{12,})"
+)
+
+
+def _redact_str(text: str) -> str:
+    try:
+        import ice_core
+        return ice_core.redact_string(text)
+    except ImportError:
+        return _FALLBACK_SECRET_RE.sub("[REDACTED]", text)
 
 
 def redact_dict(data: Any) -> Any:
-    """Recursively redact sensitive keys before writing logs or audit rows."""
+    """Recursively redact sensitive keys and token-shaped strings before logs/audits."""
     if isinstance(data, dict):
         return {
             k: ("[REDACTED]" if any(s in str(k).lower() for s in _SENSITIVE_KEYS) else redact_dict(v))
@@ -50,6 +62,8 @@ def redact_dict(data: Any) -> Any:
         }
     if isinstance(data, list):
         return [redact_dict(item) for item in data]
+    if isinstance(data, str):
+        return _redact_str(data)
     return data
 
 

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 import httpx
+from loguru import logger
 
 from ice.skills_loader import SkillRegistry
 
@@ -91,7 +92,7 @@ def execute_multi_open(
 
 
 def handle_file_command(command: str, *, confirm_delete: bool = False) -> Optional[Dict[str, Any]]:
-    """Run native Rust File Explorer commands (list, find, create folder/file, safe delete)."""
+    """Run native Rust File Explorer commands (list, find, create, rename/move, safe delete)."""
     low = (command or "").strip()
     llow = low.lower()
 
@@ -101,41 +102,88 @@ def handle_file_command(command: str, *, confirm_delete: bool = False) -> Option
         return None
 
     # List directory: "list files in D:\ice"
-    m_list = re.match(r"^(?:list|show)\s+(?:files|folders|dir|directory)?\s*(?:in|at)?\s+([a-zA-Z]:[\\/][^\r\n]+)$", low, re.IGNORECASE)
+    m_list = re.match(r"^(?:list|show)\s+(?:files|folders|dir|directory)?\s*(?:in|at)?\s+\"?([a-zA-Z]:[\\/][^\r\n\"]+)\"?$", low, re.IGNORECASE)
     if m_list:
         path = m_list.group(1).strip().strip('"')
         entries = ice_core.fs_list_dir(path, 50)
         return {"action": "list_dir", "path": path, "entries": entries, "count": len(entries)}
 
     # Create folder: "create folder D:\ice\tmp_test"
-    m_mkdir = re.match(r"^(?:create|make)\s+(?:a\s+)?(?:folder|directory|dir)\s+(?:at\s+)?([a-zA-Z]:[\\/][^\r\n]+)$", low, re.IGNORECASE)
+    m_mkdir = re.match(r"^(?:create|make)\s+(?:a\s+)?(?:folder|directory|dir)\s+(?:at\s+)?\"?([a-zA-Z]:[\\/][^\r\n\"]+)\"?$", low, re.IGNORECASE)
     if m_mkdir:
         path = m_mkdir.group(1).strip().strip('"')
         ok = ice_core.fs_create_dir(path)
         return {"action": "create_dir", "path": path, "ok": ok}
 
     # Create file: "create file D:\ice\note.txt"
-    m_mkfile = re.match(r"^(?:create|make)\s+(?:a\s+)?file\s+(?:at\s+)?([a-zA-Z]:[\\/][^\r\n]+)$", low, re.IGNORECASE)
+    m_mkfile = re.match(r"^(?:create|make)\s+(?:a\s+)?file\s+(?:at\s+)?\"?([a-zA-Z]:[\\/][^\r\n\"]+)\"?$", low, re.IGNORECASE)
     if m_mkfile:
         path = m_mkfile.group(1).strip().strip('"')
         ok = ice_core.fs_create_file(path, "")
         return {"action": "create_file", "path": path, "ok": ok}
 
+    # Rename / move: "rename D:\ice\a.txt to b.txt" or "move file D:\ice\a.txt to D:\ice\sub\a.txt"
+    m_mv = re.match(
+        r"^(?:rename|move)\s+(?:(?:file|folder|dir|path)\s+)?\"?([a-zA-Z]:[\\/][^\r\n\"]+?)\"?\s+(?:to|into)\s+\"?([^\r\n\"]+)\"?$",
+        low,
+        re.IGNORECASE,
+    )
+    if m_mv:
+        src = m_mv.group(1).strip().strip('"')
+        raw_dst = m_mv.group(2).strip().strip('"')
+        dst_path = Path(raw_dst)
+        if not dst_path.is_absolute():
+            dst_path = Path(src).parent / raw_dst
+        dst = str(dst_path)
+        ok = ice_core.fs_rename_or_move(src, dst)
+        return {"action": "rename_or_move", "src": src, "dst": dst, "ok": ok}
+
     # Safe delete (Freefall guardrail): "delete file D:\ice\note.txt"
-    m_del = re.match(r"^(?:delete|remove)\s+(?:file|folder|dir|path)?\s*([a-zA-Z]:[\\/][^\r\n]+)$", low, re.IGNORECASE)
+    m_del = re.match(r"^(?:delete|remove)\s+(?:file|folder|dir|path)?\s*\"?([a-zA-Z]:[\\/][^\r\n\"]+)\"?$", low, re.IGNORECASE)
     if m_del:
         path = m_del.group(1).strip().strip('"')
         ok, msg = ice_core.fs_safe_delete(path, confirm_delete)
         return {"action": "safe_delete", "path": path, "ok": ok, "message": msg}
 
     # Search files: "find files named report in D:\ice"
-    m_find = re.match(r"^(?:find|search)\s+(?:files?|folders?)\s+(?:named\s+)?([^\s]+)\s+in\s+([a-zA-Z]:[\\/][^\r\n]+)$", llow)
+    m_find = re.match(r"^(?:find|search)\s+(?:files?|folders?)\s+(?:named\s+)?\"?([^\s\"]+)\"?\s+in\s+\"?([a-zA-Z]:[\\/][^\r\n\"]+)\"?$", llow)
     if m_find:
         q, root = m_find.group(1).strip('"'), m_find.group(2).strip().strip('"')
         hits = ice_core.fs_find_files(root, q, 25)
         return {"action": "find_files", "query": q, "root": root, "hits": hits}
 
     return None
+
+
+def format_file_result(res: Dict[str, Any]) -> str:
+    """Format a `handle_file_command` result into concise, TTS-friendly text."""
+    action = res.get("action", "")
+    if action == "list_dir":
+        entries = res.get("entries", [])
+        count = res.get("count", len(entries))
+        if count == 0:
+            return f"Folder {res.get('path', '')} is empty."
+        preview = ", ".join(f"{name}/" if is_dir else name for name, is_dir, _ in entries[:10])
+        suffix = f" (+{count - 10} more)" if count > 10 else ""
+        return f"Found {count} items in {res.get('path', '')}: {preview}{suffix}."
+    if action == "find_files":
+        hits = res.get("hits", [])
+        if not hits:
+            return f"No files matching '{res.get('query', '')}' found in {res.get('root', '')}."
+        preview = ", ".join(Path(h).name for h in hits[:10])
+        suffix = f" (+{len(hits) - 10} more)" if len(hits) > 10 else ""
+        return f"Found {len(hits)} matches for '{res.get('query', '')}': {preview}{suffix}."
+    if action == "create_dir":
+        return f"Created folder {res.get('path', '')}." if res.get("ok") else f"Blocked or failed creating folder {res.get('path', '')}."
+    if action == "create_file":
+        return f"Created file {res.get('path', '')}." if res.get("ok") else f"Blocked or failed creating file {res.get('path', '')}."
+    if action == "rename_or_move":
+        if res.get("ok"):
+            return f"Moved {res.get('src', '')} to {res.get('dst', '')}."
+        return f"Blocked or failed moving {res.get('src', '')} to {res.get('dst', '')}."
+    if action == "safe_delete":
+        return str(res.get("message", "Delete status unknown."))
+    return f"File Explorer ({action}): done."
 
 
 def ask_gemma4_edge(
@@ -146,6 +194,7 @@ def ask_gemma4_edge(
     fast_no_think: bool = True,
     skills: Optional[SkillRegistry] = None,
     timeout_s: float = 60.0,
+    keep_alive: Optional[str] = None,
 ) -> str:
     """Call local Google Edge Gemma 4 model via Ollama with SKILL.md progressive disclosure."""
     reg = skills or SkillRegistry()
@@ -167,9 +216,61 @@ def ask_gemma4_edge(
         ],
         "stream": False,
         "think": not fast_no_think,
+        "keep_alive": keep_alive if keep_alive is not None else os.environ.get("OLLAMA_KEEP_ALIVE", "30m"),
         "options": {"temperature": 0.2, "num_predict": 512},
     }
     base = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
     resp = httpx.post(f"{base}/api/chat", json=payload, timeout=timeout_s)
     resp.raise_for_status()
     return str(resp.json()["message"]["content"]).strip()
+
+
+def try_edge_gemma_query(
+    command: str,
+    *,
+    skills: Optional[SkillRegistry] = None,
+    timeout_s: float = 60.0,
+) -> Optional[str]:
+    """Route explicit local Gemma 4 / image inspection queries to `ask_gemma4_edge`.
+
+    Returns None for normal desktop commands or when Ollama is unavailable so the caller
+    falls through cleanly without hijacking apps, WhatsApp, Gmail, or 3D Studio.
+    """
+    if os.environ.get("ICE_EDGE_GEMMA_ENABLED", "1").strip().lower() in ("0", "false", "no"):
+        return None
+    text = (command or "").strip()
+    if not text:
+        return None
+
+    image_path: Optional[str] = None
+    prompt: Optional[str] = None
+
+    m_img = re.match(
+        r"^(?:describe|analyze|inspect|read)\s+(?:the\s+)?(?:image|screenshot|picture|photo)\s+\"?([a-zA-Z]:[\\/][^\r\n\"|:]+?\.(?:png|jpe?g|webp|bmp))\"?(?:\s*[:|-]\s*(.+))?$",
+        text,
+        re.IGNORECASE,
+    )
+    if m_img:
+        image_path = m_img.group(1).strip()
+        if not Path(image_path).is_file():
+            return f"Image not found: {image_path}"
+        prompt = (m_img.group(2) or "Describe the main elements visible in this image concisely.").strip()
+    else:
+        m_ask = re.match(r"^(?:ask\s+gemma|ask\s+edge|local\s+ai)\s*[:,-]?\s+(.+)$", text, re.IGNORECASE)
+        if m_ask:
+            prompt = m_ask.group(1).strip()
+
+    if not prompt:
+        return None
+
+    try:
+        return ask_gemma4_edge(
+            prompt,
+            image_path=image_path,
+            fast_no_think=True,
+            skills=skills,
+            timeout_s=timeout_s,
+        )
+    except Exception as exc:
+        logger.warning(f"[SkydiveEdge] gemma4:e2b unavailable, falling through: {exc}")
+        return None
