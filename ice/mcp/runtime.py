@@ -6,7 +6,7 @@ from typing import Any
 
 from loguru import logger
 
-from ice.mcp.bootstrap import build_gmail_host, build_google_workspace_host
+from ice.mcp.bootstrap import build_gmail_host, build_google_workspace_host, build_rea_host
 from ice.mcp.host import MCPHost
 from ice.mcp.types import MCPToolResult
 
@@ -24,10 +24,15 @@ class MCPRuntime:
         self.safety_checker = safety_checker
 
     def _get_host(self, server: str) -> MCPHost:
-        if server not in {"gmail", "google_workspace"}:
+        if server not in {"gmail", "google_workspace", "rea"}:
             raise ValueError(f"Unsupported MCP server: {server}")
         if server not in self._hosts:
-            factory = build_gmail_host if server == "gmail" else build_google_workspace_host
+            if server == "gmail":
+                factory = build_gmail_host
+            elif server == "google_workspace":
+                factory = build_google_workspace_host
+            else:
+                factory = build_rea_host
             self._hosts[server] = factory(
                 approval_handler=self.approval_handler,
                 safety_checker=self.safety_checker,
@@ -96,6 +101,11 @@ class MCPRuntime:
             }:
                 return server, "read_latest_message", {}
         if server == "google_workspace":
+            # If the tool is a gmail tool called under google_workspace, remap server to gmail
+            if tool.startswith("gmail."):
+                return "gmail", tool.removeprefix("gmail."), arguments
+            if tool in {"search_messages", "read_message", "read_latest_message", "send_message", "create_draft"}:
+                return "gmail", tool, arguments
             aliases = {
                 "calendar.get_events": ("calendar.list_events", {}),
                 "calendar.search_events": ("calendar.list_events", {}),

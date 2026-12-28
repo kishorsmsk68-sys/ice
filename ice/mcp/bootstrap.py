@@ -12,6 +12,7 @@ from ice.mcp.host import MCPHost
 from ice.mcp.registry import MCPRegistry
 from ice.mcp.servers.gmail import register_gmail
 from ice.mcp.servers.google_workspace import register_google_workspace
+from ice.mcp.servers.rea import register_rea
 from ice.mcp.stdio import StdioMCPConnection
 
 # Project root = two levels up from this file (ice/mcp/bootstrap.py → d:\ice)
@@ -50,6 +51,24 @@ def build_google_workspace_host(approval_handler=None, safety_checker=None) -> M
     return _host(
         "ice.mcp.servers.google_workspace_server",
         register_google_workspace,
+        approval_handler=approval_handler,
+        safety_checker=safety_checker,
+    )
+
+
+def build_rea_host(
+    approval_handler=None,
+    safety_checker=None,
+    command: list[str] | None = None,
+) -> MCPHost:
+    """Start and connect the REA MCP server (using npx -y rea-agents or custom command)."""
+    env = {**os.environ}
+    cmd = command or ["npx", "-y", "rea-agents"]
+    connection = StdioMCPConnection(cmd, cwd=_ICE_ROOT, env=env)
+    registry = MCPRegistry()
+    register_rea(registry, connection)
+    return MCPHost(
+        registry,
         approval_handler=approval_handler,
         safety_checker=safety_checker,
     )

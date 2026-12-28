@@ -87,29 +87,52 @@ def _service(name: str) -> Any:
 
 def _drive(arguments: dict[str, Any]) -> dict[str, Any]:
     service = _service("drive")
-    name = arguments["_tool"]
+    name = arguments.get("_tool", "")
     if name == "drive.search_files":
+        q = arguments.get("query") or arguments.get("q")
+        if not q:
+            return {"error": "Missing required argument: 'query'"}
+        if not any(op in q for op in ("contains", "=", "!=", "<", ">", "has", "in")):
+            drive_q = f"name contains '{q}' and trashed = false"
+        else:
+            drive_q = q
         result = service.files().list(
-            q=arguments["query"],
+            q=drive_q,
             pageSize=min(int(arguments.get("page_size", 20)), 100),
             fields="nextPageToken,files(id,name,mimeType,modifiedTime,webViewLink,parents,trashed)",
         ).execute()
         return result
     if name == "drive.get_file_metadata":
+        file_id = arguments.get("file_id") or arguments.get("id")
+        if not file_id:
+            return {"error": "Missing required argument: 'file_id'"}
         return service.files().get(
-            fileId=arguments["file_id"],
+            fileId=file_id,
             fields="id,name,mimeType,modifiedTime,webViewLink,parents,trashed,capabilities",
         ).execute()
     if name == "drive.create_folder":
-        body = {"name": arguments["name"], "mimeType": "application/vnd.google-apps.folder"}
-        if arguments.get("parent_id"):
-            body["parents"] = [arguments["parent_id"]]
+        folder_name = arguments.get("name") or arguments.get("title") or arguments.get("summary") or arguments.get("folder_name")
+        if not folder_name:
+            return {"error": "Missing required argument: 'name' (or 'title')"}
+        body = {"name": str(folder_name), "mimeType": "application/vnd.google-apps.folder"}
+        parent_id = arguments.get("parent_id") or arguments.get("parent") or arguments.get("parents")
+        if parent_id:
+            body["parents"] = [parent_id] if isinstance(parent_id, str) else list(parent_id)
         return service.files().create(body=body, fields="id,name,mimeType,parents,webViewLink").execute()
     if name == "drive.rename_file":
-        return service.files().update(fileId=arguments["file_id"], body={"name": arguments["name"]}, fields="id,name,modifiedTime,webViewLink").execute()
+        file_id = arguments.get("file_id") or arguments.get("id")
+        new_name = arguments.get("name") or arguments.get("title") or arguments.get("summary") or arguments.get("new_name")
+        if not file_id:
+            return {"error": "Missing required argument: 'file_id'"}
+        if not new_name:
+            return {"error": "Missing required argument: 'name' (or 'title')"}
+        return service.files().update(fileId=file_id, body={"name": str(new_name)}, fields="id,name,modifiedTime,webViewLink").execute()
     if name == "drive.trash_file":
-        return service.files().update(fileId=arguments["file_id"], body={"trashed": True}, fields="id,name,trashed").execute()
-    raise ValueError(f"Unknown Drive tool: {name}")
+        file_id = arguments.get("file_id") or arguments.get("id")
+        if not file_id:
+            return {"error": "Missing required argument: 'file_id'"}
+        return service.files().update(fileId=file_id, body={"trashed": True}, fields="id,name,trashed").execute()
+    return {"error": f"Unknown Drive tool: {name}"}
 
 
 def _calendar(arguments: dict[str, Any]) -> dict[str, Any]:
@@ -133,12 +156,32 @@ def _calendar(arguments: dict[str, Any]) -> dict[str, Any]:
         summary = arguments.get("summary") or arguments.get("title")
         start = arguments.get("start") or arguments.get("date")
         end = arguments.get("end") or start
-        
+
+        # Unpack if start/end passed as dictionary (e.g. {'dateTime': ...} or {'date': ...})
+        if isinstance(start, dict):
+            start = start.get("dateTime") or start.get("date")
+        if isinstance(end, dict):
+            end = end.get("dateTime") or end.get("date")
+
+        start = str(start).strip() if start else ""
+        end = str(end).strip() if end else start
+
         if not summary:
             return {"error": "Missing required argument: 'summary' (or 'title')"}
         if not start or not (start.startswith("20") and len(start) >= 10):
             return {"error": f"Invalid date: '{start}'. Must be ISO 8601 format like '2026-08-03' or '2026-08-03T15:00:00Z'. If the user said 'tomorrow', you must calculate tomorrow's actual date (YYYY-MM-DD)."}
-            
+
+        # If end equals start and has time, default to 1 hour duration
+        if end == start and "T" in start:
+            try:
+                from datetime import datetime, timedelta
+                clean_s = start.replace("Z", "+00:00")
+                dt_s = datetime.fromisoformat(clean_s)
+                dt_e = dt_s + timedelta(hours=1)
+                end = dt_e.isoformat()
+            except Exception:
+                end = start
+
         body = {
             "summary": summary,
             "start": {"dateTime": start} if "T" in start else {"date": start},
@@ -153,93 +196,153 @@ def _calendar(arguments: dict[str, Any]) -> dict[str, Any]:
     if name == "calendar.update_event":
         body = {key: arguments[key] for key in ("summary", "description", "location") if arguments.get(key) is not None}
         if arguments.get("start"):
-            body["start"] = {"dateTime": arguments["start"]}
+            s = arguments["start"]
+            if isinstance(s, dict):
+                s = s.get("dateTime") or s.get("date")
+            s = str(s).strip()
+            body["start"] = {"dateTime": s} if "T" in s else {"date": s}
         if arguments.get("end"):
-            body["end"] = {"dateTime": arguments["end"]}
+            e = arguments["end"]
+            if isinstance(e, dict):
+                e = e.get("dateTime") or e.get("date")
+            e = str(e).strip()
+            body["end"] = {"dateTime": e} if "T" in e else {"date": e}
         return service.events().patch(calendarId=calendar_id, eventId=arguments["event_id"], body=body).execute()
     if name == "calendar.delete_event":
         service.events().delete(calendarId=calendar_id, eventId=arguments["event_id"]).execute()
         return {"deleted": True, "event_id": arguments["event_id"]}
-    raise ValueError(f"Unknown Calendar tool: {name}")
+    return {"error": f"Unknown Calendar tool: {name}"}
 
 
 def _docs(arguments: dict[str, Any]) -> dict[str, Any]:
     service = _service("docs")
-    name = arguments["_tool"]
+    name = arguments.get("_tool", "")
     if name == "docs.get_document":
-        return service.documents().get(documentId=arguments["document_id"], includeTabsContent=True).execute()
+        doc_id = arguments.get("document_id") or arguments.get("id")
+        if not doc_id:
+            return {"error": "Missing required argument: 'document_id'"}
+        return service.documents().get(documentId=doc_id, includeTabsContent=True).execute()
     if name == "docs.create_document":
-        return service.documents().create(body={"title": arguments["title"]}).execute()
+        title = arguments.get("title") or arguments.get("name") or arguments.get("summary") or arguments.get("document_name")
+        if not title:
+            return {"error": "Missing required argument: 'title' (or 'name')"}
+        return service.documents().create(body={"title": str(title)}).execute()
     if name == "docs.append_text":
-        document = service.documents().get(documentId=arguments["document_id"]).execute()
+        doc_id = arguments.get("document_id") or arguments.get("id")
+        text = arguments.get("text") or arguments.get("content") or arguments.get("body")
+        if not doc_id:
+            return {"error": "Missing required argument: 'document_id'"}
+        if text is None:
+            return {"error": "Missing required argument: 'text'"}
+        document = service.documents().get(documentId=doc_id).execute()
         content = document.get("body", {}).get("content", [])
         if not content:
-            raise RuntimeError("Document body has no content index")
+            return {"error": "Document body has no content index"}
         end_index = content[-1].get("endIndex", 1) - 1
         return service.documents().batchUpdate(
-            documentId=arguments["document_id"],
-            body={"requests": [{"insertText": {"location": {"index": end_index}, "text": arguments["text"]}}]},
+            documentId=doc_id,
+            body={"requests": [{"insertText": {"location": {"index": end_index}, "text": str(text)}}]},
         ).execute()
-    raise ValueError(f"Unknown Docs tool: {name}")
+    return {"error": f"Unknown Docs tool: {name}"}
 
 
 def _sheets(arguments: dict[str, Any]) -> dict[str, Any]:
     service = _service("sheets")
-    name = arguments["_tool"]
+    name = arguments.get("_tool", "")
     if name == "sheets.get_values":
+        sheet_id = arguments.get("spreadsheet_id") or arguments.get("id")
+        range_val = arguments.get("range", "A1:Z100")
+        if not sheet_id:
+            return {"error": "Missing required argument: 'spreadsheet_id'"}
         return service.spreadsheets().values().get(
-            spreadsheetId=arguments["spreadsheet_id"], range=arguments["range"]
+            spreadsheetId=sheet_id, range=range_val
         ).execute()
     if name == "sheets.create_spreadsheet":
-        return service.spreadsheets().create(body={"properties": {"title": arguments["title"]}}).execute()
+        title = arguments.get("title") or arguments.get("name") or arguments.get("summary") or arguments.get("spreadsheet_name")
+        if not title:
+            return {"error": "Missing required argument: 'title' (or 'name')"}
+        return service.spreadsheets().create(body={"properties": {"title": str(title)}}).execute()
     if name == "sheets.update_values":
+        sheet_id = arguments.get("spreadsheet_id") or arguments.get("id")
+        range_val = arguments.get("range")
+        values = arguments.get("values")
+        if not sheet_id:
+            return {"error": "Missing required argument: 'spreadsheet_id'"}
+        if not range_val:
+            return {"error": "Missing required argument: 'range'"}
+        if values is None:
+            return {"error": "Missing required argument: 'values'"}
         return service.spreadsheets().values().update(
-            spreadsheetId=arguments["spreadsheet_id"],
-            range=arguments["range"],
+            spreadsheetId=sheet_id,
+            range=range_val,
             valueInputOption="USER_ENTERED",
-            body={"values": arguments["values"]},
+            body={"values": values},
         ).execute()
     if name == "sheets.append_values":
+        sheet_id = arguments.get("spreadsheet_id") or arguments.get("id")
+        range_val = arguments.get("range", "A1")
+        values = arguments.get("values")
+        if not sheet_id:
+            return {"error": "Missing required argument: 'spreadsheet_id'"}
+        if values is None:
+            return {"error": "Missing required argument: 'values'"}
         return service.spreadsheets().values().append(
-            spreadsheetId=arguments["spreadsheet_id"],
-            range=arguments["range"],
+            spreadsheetId=sheet_id,
+            range=range_val,
             valueInputOption="USER_ENTERED",
             insertDataOption="INSERT_ROWS",
-            body={"values": arguments["values"]},
+            body={"values": values},
         ).execute()
-    raise ValueError(f"Unknown Sheets tool: {name}")
+    return {"error": f"Unknown Sheets tool: {name}"}
 
 
 def _slides(arguments: dict[str, Any]) -> dict[str, Any]:
     service = _service("slides")
-    name = arguments["_tool"]
+    name = arguments.get("_tool", "")
     if name == "slides.get_presentation":
-        return service.presentations().get(presentationId=arguments["presentation_id"]).execute()
+        pres_id = arguments.get("presentation_id") or arguments.get("id")
+        if not pres_id:
+            return {"error": "Missing required argument: 'presentation_id'"}
+        return service.presentations().get(presentationId=pres_id).execute()
     if name == "slides.create_presentation":
-        return service.presentations().create(body={"title": arguments["title"]}).execute()
+        title = arguments.get("title") or arguments.get("name") or arguments.get("summary") or arguments.get("presentation_name")
+        if not title:
+            return {"error": "Missing required argument: 'title' (or 'name')"}
+        return service.presentations().create(body={"title": str(title)}).execute()
     if name == "slides.batch_update":
+        pres_id = arguments.get("presentation_id") or arguments.get("id")
+        requests = arguments.get("requests")
+        if not pres_id:
+            return {"error": "Missing required argument: 'presentation_id'"}
+        if requests is None:
+            return {"error": "Missing required argument: 'requests'"}
         return service.presentations().batchUpdate(
-            presentationId=arguments["presentation_id"], body={"requests": arguments["requests"]}
+            presentationId=pres_id, body={"requests": requests}
         ).execute()
-    raise ValueError(f"Unknown Slides tool: {name}")
+    return {"error": f"Unknown Slides tool: {name}"}
 
 
 def _call_tool(arguments: dict[str, Any]) -> dict[str, Any]:
-    name = arguments["_tool"]
-    if name.startswith("drive."):
-        return _drive(arguments)
-    if name.startswith("calendar."):
-        return _calendar(arguments)
-    if name.startswith("docs."):
-        return _docs(arguments)
-    if name.startswith("sheets."):
-        return _sheets(arguments)
-    if name.startswith("slides."):
-        return _slides(arguments)
-    raise ValueError(f"Unknown Google Workspace tool: {name}")
+    try:
+        name = arguments.get("_tool", "")
+        if name.startswith("drive."):
+            return _drive(arguments)
+        if name.startswith("calendar."):
+            return _calendar(arguments)
+        if name.startswith("docs."):
+            return _docs(arguments)
+        if name.startswith("sheets."):
+            return _sheets(arguments)
+        if name.startswith("slides."):
+            return _slides(arguments)
+        return {"error": f"Unknown Google Workspace tool: {name}"}
+    except Exception as exc:
+        return {"error": str(exc)}
 
 
 def _result(value: Any, is_error: bool = False) -> dict[str, Any]:
+    if isinstance(value, dict) and "error" in value:
+        is_error = True
     return {
         "content": [{"type": "text", "text": json.dumps(value, ensure_ascii=True, default=str)}],
         "structuredContent": value if isinstance(value, dict) else {"value": value},

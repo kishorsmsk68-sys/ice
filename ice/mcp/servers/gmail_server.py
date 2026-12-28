@@ -256,87 +256,104 @@ def _raw_message(arguments: dict[str, Any]) -> str:
 
 
 def _call_tool(service, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-    if name == "search_messages":
-        query = arguments.get("query") or arguments.get("q", "in:inbox")
-        result = service.users().messages().list(
-            userId="me",
-            q=query,
-            maxResults=min(int(arguments.get("max_results", 10)), 25),
-        ).execute()
-        summaries = []
-        for item in result.get("messages", []):
+    try:
+        if name == "search_messages":
+            query = arguments.get("query") or arguments.get("q", "in:inbox")
+            result = service.users().messages().list(
+                userId="me",
+                q=query,
+                maxResults=min(int(arguments.get("max_results", 10)), 25),
+            ).execute()
+            summaries = []
+            for item in result.get("messages", []):
+                message = (
+                    service.users()
+                    .messages()
+                    .get(
+                        userId="me",
+                        id=item["id"],
+                        format="metadata",
+                        metadataHeaders=["From", "To", "Subject", "Date"],
+                    )
+                    .execute()
+                )
+                summaries.append(_message_summary(message))
+            return {"messages": summaries, "result_size_estimate": result.get("resultSizeEstimate", 0)}
+        if name == "read_message":
+            msg_id = arguments.get("message_id") or arguments.get("id")
+            if not msg_id:
+                return {"error": "Missing required argument: 'message_id'"}
             message = (
                 service.users()
                 .messages()
-                .get(
+                .get(userId="me", id=msg_id, format="full")
+                .execute()
+            )
+            return {**_message_summary(message), "body": _decode_body(message.get("payload", {}))}
+        if name == "read_latest_message":
+            latest = service.users().messages().list(
+                userId="me",
+                q=arguments.get("query", "in:inbox"),
+                maxResults=1,
+            ).execute()
+            messages = latest.get("messages", [])
+            if not messages:
+                return {"error": "No Gmail messages matched the latest-message query.", "messages": []}
+            message = service.users().messages().get(
+                userId="me",
+                id=messages[0]["id"],
+                format="full",
+            ).execute()
+            return {**_message_summary(message), "body": _decode_body(message.get("payload", {}))}
+        if name == "list_threads":
+            return (
+                service.users()
+                .threads()
+                .list(
                     userId="me",
-                    id=item["id"],
-                    format="metadata",
-                    metadataHeaders=["From", "To", "Subject", "Date"],
+                    q=arguments.get("query", ""),
+                    maxResults=min(int(arguments.get("max_results", 10)), 25),
                 )
                 .execute()
             )
-            summaries.append(_message_summary(message))
-        return {"messages": summaries, "result_size_estimate": result.get("resultSizeEstimate", 0)}
-    if name == "read_message":
-        message = (
-            service.users()
-            .messages()
-            .get(userId="me", id=arguments["message_id"], format="full")
-            .execute()
-        )
-        return {**_message_summary(message), "body": _decode_body(message.get("payload", {}))}
-    if name == "read_latest_message":
-        latest = service.users().messages().list(
-            userId="me",
-            q=arguments.get("query", "in:inbox"),
-            maxResults=1,
-        ).execute()
-        messages = latest.get("messages", [])
-        if not messages:
-            raise ValueError("No Gmail messages matched the latest-message query.")
-        message = service.users().messages().get(
-            userId="me",
-            id=messages[0]["id"],
-            format="full",
-        ).execute()
-        return {**_message_summary(message), "body": _decode_body(message.get("payload", {}))}
-    if name == "list_threads":
-        return (
-            service.users()
-            .threads()
-            .list(
-                userId="me",
-                q=arguments.get("query", ""),
-                maxResults=min(int(arguments.get("max_results", 10)), 25),
+        if name == "list_labels":
+            return service.users().labels().list(userId="me").execute()
+        if name == "create_draft":
+            to = arguments.get("to") or arguments.get("recipient") or arguments.get("email")
+            if not to:
+                return {"error": "Missing recipient: please provide 'to', 'recipient', or 'email' field."}
+            draft = (
+                service.users()
+                .drafts()
+                .create(userId="me", body={"message": {"raw": _raw_message(arguments)}})
+                .execute()
             )
-            .execute()
-        )
-    if name == "list_labels":
-        return service.users().labels().list(userId="me").execute()
-    if name == "create_draft":
-        draft = (
-            service.users()
-            .drafts()
-            .create(userId="me", body={"message": {"raw": _raw_message(arguments)}})
-            .execute()
-        )
-        return {"draft_id": draft.get("id"), "message": _message_summary(draft.get("message", {}))}
-    if name == "send_draft":
-        sent = (
-            service.users()
-            .drafts()
-            .send(userId="me", body={"id": arguments["draft_id"]})
-            .execute()
-        )
-        return {"message_id": sent.get("id"), "thread_id": sent.get("threadId", "")}
-    if name == "send_message":
-        sent = service.users().messages().send(userId="me", body={"raw": _raw_message(arguments)}).execute()
-        return {"message_id": sent.get("id"), "thread_id": sent.get("threadId", "")}
-    raise ValueError(f"Unknown Gmail MCP tool: {name}")
+            return {"draft_id": draft.get("id"), "message": _message_summary(draft.get("message", {}))}
+        if name == "send_draft":
+            draft_id = arguments.get("draft_id") or arguments.get("id")
+            if not draft_id:
+                return {"error": "Missing required argument: 'draft_id'"}
+            sent = (
+                service.users()
+                .drafts()
+                .send(userId="me", body={"id": draft_id})
+                .execute()
+            )
+            return {"message_id": sent.get("id"), "thread_id": sent.get("threadId", "")}
+        if name == "send_message":
+            to = arguments.get("to") or arguments.get("recipient") or arguments.get("email")
+            if not to:
+                return {"error": "Missing recipient: please provide 'to', 'recipient', or 'email' field."}
+            sent = service.users().messages().send(userId="me", body={"raw": _raw_message(arguments)}).execute()
+            return {"message_id": sent.get("id"), "thread_id": sent.get("threadId", "")}
+        return {"error": f"Unknown Gmail MCP tool: {name}"}
+    except Exception as exc:
+        return {"error": str(exc)}
 
 
 def _result(value: Any, is_error: bool = False) -> dict[str, Any]:
+    if isinstance(value, dict) and "error" in value:
+        is_error = True
     return {
         "content": [
             {"type": "text", "text": json.dumps(value, ensure_ascii=True, default=str)}
@@ -366,7 +383,13 @@ def main() -> None:
                 reply = {"tools": _tool_definitions()}
             elif method == "tools/call":
                 if service is None:
-                    service = _load_service()
+                    try:
+                        service = _load_service()
+                    except Exception as s_exc:
+                        reply = _result({"error": f"Failed to load Gmail service: {s_exc}"}, True)
+                        if request_id is not None:
+                            print(json.dumps({"jsonrpc": "2.0", "id": request_id, "result": reply}), flush=True)
+                        continue
                 params = request.get("params", {})
                 reply = _result(_call_tool(service, params["name"], params.get("arguments", {})))
             else:
