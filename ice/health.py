@@ -1,4 +1,4 @@
-﻿"""
+"""
 ice/health.py
 ─────────────
 Runtime health diagnostics for Ice AI.
@@ -105,15 +105,29 @@ def _check_openrouter() -> ComponentStatus:
         return ComponentStatus("OpenRouter", False, str(e))
 
 
+def _check_nvidia() -> ComponentStatus:
+    try:
+        from ice.config import cfg
+        if not cfg.nvidia.is_configured:
+            return ComponentStatus("NVIDIA NIM", False, "API key not set")
+        return ComponentStatus("NVIDIA NIM", True, cfg.nvidia.model)
+    except Exception as e:
+        return ComponentStatus("NVIDIA NIM", False, str(e))
+
+
 def _check_visionnet() -> ComponentStatus:
     try:
         from ice.config import cfg
+        from ice.vision_net import get_net
         if not cfg.vision_net.enabled:
             return ComponentStatus("VisionNet", True, "Disabled (set VISION_NET_ENABLED=1 to enable)")
+        net = get_net()
         ckpt = cfg.vision_net.checkpoint_path
         if Path(str(ckpt)).exists():
-            return ComponentStatus("VisionNet", True, f"Enabled: {Path(str(ckpt)).name}")
-        return ComponentStatus("VisionNet", False, f"Enabled but checkpoint missing: {ckpt}")
+            return ComponentStatus("VisionNet", True, f"Operational (Neural Checkpoint: {Path(str(ckpt)).name})")
+        if net.is_production_ready:
+            return ComponentStatus("VisionNet", True, "Operational (Self-Sufficient Production Engine)")
+        return ComponentStatus("VisionNet", False, "Initialization failed")
     except Exception as e:
         return ComponentStatus("VisionNet", False, str(e))
 
@@ -129,6 +143,20 @@ def _check_mcp(server_name: str) -> ComponentStatus:
         return ComponentStatus(f"MCP {server_name}", False, "Runtime unavailable")
 
 
+def _check_rea() -> ComponentStatus:
+    try:
+        from ice.config import cfg
+        if not cfg.rea.enabled:
+            return ComponentStatus("REA Reverse Engineering", True, "Disabled in config")
+        import shutil
+        has_npx = shutil.which("npx") is not None
+        if has_npx:
+            return ComponentStatus("REA Reverse Engineering", True, "Ready (npx rea-agents MCP)")
+        return ComponentStatus("REA Reverse Engineering", False, "npx not found on PATH")
+    except Exception as e:
+        return ComponentStatus("REA Reverse Engineering", False, str(e))
+
+
 def get_health_report() -> list[ComponentStatus]:
     """Run all component checks and return a list of ComponentStatus objects."""
     checks = [
@@ -138,7 +166,9 @@ def get_health_report() -> list[ComponentStatus]:
         _check_tts,
         _check_groq,
         _check_openrouter,
+        _check_nvidia,
         _check_visionnet,
+        _check_rea,
         lambda: _check_mcp("Gmail"),
         lambda: _check_mcp("Google Workspace"),
     ]

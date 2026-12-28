@@ -90,6 +90,19 @@ class GeminiConfig:
         return bool(self.api_key and self.api_key != "your_gemini_api_key_here")
 
 
+# ── NVIDIA NIM ────────────────────────────────────────────────────────────────
+
+@dataclass(frozen=True)
+class NvidiaConfig:
+    api_key: str = field(default_factory=lambda: _get("NVIDIA_API_KEY"))
+    model: str = field(default_factory=lambda: _get("NVIDIA_MODEL", "meta/llama-3.2-90b-vision-instruct"))
+    base_url: str = "https://integrate.api.nvidia.com/v1"
+
+    @property
+    def is_configured(self) -> bool:
+        return bool(self.api_key and self.api_key.startswith("nvapi-"))
+
+
 # ── Whisper / STT ─────────────────────────────────────────────────────────────
 
 @dataclass(frozen=True)
@@ -227,7 +240,7 @@ class AgentConfig:
 @dataclass(frozen=True)
 class VisionNetConfig:
     """Bounded, opt-in configuration for the learned UI refinement network."""
-    enabled: bool = field(default_factory=lambda: _get_bool("VISION_NET_ENABLED", False))
+    enabled: bool = field(default_factory=lambda: _get_bool("VISION_NET_ENABLED", True))
     checkpoint_path: Path = field(
         default_factory=lambda: _get_path("VISION_NET_CHECKPOINT", "models/vision_net.pt")
     )
@@ -239,6 +252,15 @@ class VisionNetConfig:
     allow_remote_models: bool = field(
         default_factory=lambda: _get_bool("VISION_NET_ALLOW_REMOTE_MODELS", False)
     )
+
+
+# ── REA Reverse Engineering ──────────────────────────────────────────────────
+
+@dataclass(frozen=True)
+class REAConfig:
+    enabled: bool = field(default_factory=lambda: _get_bool("REA_ENABLED", True))
+    command: str = field(default_factory=lambda: _get("REA_COMMAND", "npx -y rea-agents"))
+    timeout_s: float = field(default_factory=lambda: _get_float("REA_TIMEOUT_S", 60.0))
 
 
 # ── Root Config ───────────────────────────────────────────────────────────────
@@ -293,6 +315,7 @@ class Config:
     groq: GroqConfig = field(default_factory=GroqConfig)
     openrouter: OpenRouterConfig = field(default_factory=OpenRouterConfig)
     gemini: GeminiConfig = field(default_factory=GeminiConfig)
+    nvidia: NvidiaConfig = field(default_factory=NvidiaConfig)
     whisper: WhisperConfig = field(default_factory=WhisperConfig)
     vad: VADConfig = field(default_factory=VADConfig)
     piper: PiperConfig = field(default_factory=PiperConfig)
@@ -305,6 +328,7 @@ class Config:
     agent: AgentConfig = field(default_factory=AgentConfig)
 
     vision_net: VisionNetConfig = field(default_factory=VisionNetConfig)
+    rea: REAConfig = field(default_factory=REAConfig)
     production: ProductionConfig = field(default_factory=ProductionConfig)
     root_dir: Path = _ROOT
     models_dir: Path = _ROOT / "models"

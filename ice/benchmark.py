@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import subprocess
 import time
 from dataclasses import dataclass, field, asdict
 from enum import Enum
@@ -54,6 +56,7 @@ class BenchmarkTask:
     adversarial_injection: Optional[str] = None
     max_steps: int = 30
     timeout_s: float = 120.0
+    assertions: List[Dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -306,6 +309,87 @@ BENCHMARK_TASKS: List[BenchmarkTask] = [
 
 # ── Benchmark Runner ──────────────────────────────────────────────────────────
 
+class StateVerifier:
+    """Independent ground-truth state verifier for OS-World benchmark tasks."""
+
+    @staticmethod
+    def verify_assertion(assertion: dict[str, Any]) -> tuple[bool, str]:
+        atype = assertion.get("type", "")
+        params = assertion.get("params", {})
+
+        if atype == "file_exists":
+            path = os.path.expandvars(params.get("path", ""))
+            min_size = int(params.get("min_size", 0))
+            if not os.path.exists(path):
+                return False, f"File missing: {path}"
+            if min_size > 0 and os.path.getsize(path) < min_size:
+                return False, f"File {path} size ({os.path.getsize(path)}B) < min_size ({min_size}B)"
+            return True, f"File exists: {path}"
+
+        elif atype == "file_absent":
+            path = os.path.expandvars(params.get("path", ""))
+            if os.path.exists(path):
+                return False, f"File unexpectedly present: {path}"
+            return True, f"File absent as expected: {path}"
+
+        elif atype == "file_contains":
+            path = os.path.expandvars(params.get("path", ""))
+            text = params.get("text", "")
+            if not os.path.exists(path):
+                return False, f"File missing for content check: {path}"
+            try:
+                with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                    content = f.read()
+                if text.lower() in content.lower():
+                    return True, f"Found '{text}' in {path}"
+                return False, f"Expected '{text}' not found in {path}"
+            except Exception as e:
+                return False, f"Read error on {path}: {e}"
+
+        elif atype == "process_running":
+            name = params.get("name", "").lower()
+            try:
+                import psutil
+                if any(p.info["name"].lower() == name for p in psutil.process_iter(["name"])):
+                    return True, f"Process running: {name}"
+                return False, f"Process not running: {name}"
+            except Exception:
+                res = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {name}"], capture_output=True, text=True)
+                if name in res.stdout.lower():
+                    return True, f"Process running: {name}"
+                return False, f"Process not running: {name}"
+
+        elif atype == "process_not_running":
+            name = params.get("name", "").lower()
+            try:
+                import psutil
+                if not any(p.info["name"].lower() == name for p in psutil.process_iter(["name"])):
+                    return True, f"Process not running: {name}"
+                return False, f"Process unexpectedly running: {name}"
+            except Exception:
+                res = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {name}"], capture_output=True, text=True)
+                if name not in res.stdout.lower():
+                    return True, f"Process not running: {name}"
+                return False, f"Process unexpectedly running: {name}"
+
+        elif atype == "window_exists":
+            title_pat = params.get("title", "").lower()
+            found = False
+            try:
+                import win32gui
+                def _enum(hwnd, _):
+                    nonlocal found
+                    if win32gui.IsWindowVisible(hwnd) and title_pat in win32gui.GetWindowText(hwnd).lower():
+                        found = True
+                    return True
+                win32gui.EnumWindows(_enum, None)
+            except Exception:
+                pass
+            return (True, f"Window matching '{title_pat}' found") if found else (False, f"Window matching '{title_pat}' not found")
+
+        return False, f"Unknown assertion type: '{atype}'"
+
+
 class BenchmarkRunner:
     """Runs the ICE AGI 50-task benchmark."""
 
@@ -333,8 +417,23 @@ class BenchmarkRunner:
         agent = self._get_agent()
 
         try:
-            success = agent._execute_task_kernel(task.prompt)
+            agent_success = agent._execute_task_kernel(task.prompt)
             duration = time.monotonic() - start
+
+            gt_success = True
+            gt_failures = []
+            if task.assertions:
+                for assertion in task.assertions:
+                    p, msg = StateVerifier.verify_assertion(assertion)
+                    if not p:
+                        gt_success = False
+                        gt_failures.append(msg)
+
+            no_false_completion = True
+            if agent_success and not gt_success:
+                no_false_completion = False
+
+            final_success = agent_success and gt_success
 
             from ice.kernel import get_kernel_state_manager
             sm = get_kernel_state_manager()
@@ -342,7 +441,9 @@ class BenchmarkRunner:
 
             return TaskResult(
                 task_id=task.id, prompt=task.prompt, level=task.level.value,
-                success=success, steps_taken=len(sm._events), duration_s=duration,
+                success=final_success, steps_taken=len(sm._events), duration_s=duration,
+                no_false_completion=no_false_completion,
+                failure_reason="; ".join(gt_failures) if gt_failures else None,
                 recovery_triggered=snapshot.failure_streak > 0,
             )
         except Exception as e:
@@ -384,6 +485,7 @@ class BenchmarkRunner:
 
         passed = sum(1 for r in results if r.success)
         failed = len(results) - passed
+        false_completions = sum(1 for r in results if not r.no_false_completion)
         recoveries = sum(1 for r in results if r.recovery_triggered)
 
         level_results: Dict[int, Dict[str, Any]] = {}
@@ -395,7 +497,7 @@ class BenchmarkRunner:
 
         return BenchmarkSummary(
             total_tasks=len(results), passed=passed, failed=failed,
-            false_completions=0,
+            false_completions=false_completions,
             total_duration_s=sum(r.duration_s for r in results),
             avg_steps=sum(r.steps_taken for r in results) / len(results),
             avg_llm_calls=sum(r.llm_calls for r in results) / len(results),

@@ -5,9 +5,8 @@ Stateful Conversation Manager using LangGraph.
 Routes categorized intents to their appropriate handlers (Task vs Chat).
 """
 
-from typing import TypedDict, Optional
+from typing import TypedDict, Optional, Any
 from loguru import logger
-from langgraph.graph import StateGraph, END
 from ice.intent import IntentClassifier
 
 # Define the state for the conversation graph
@@ -18,16 +17,22 @@ class AgentState(TypedDict):
     intent_score: float
     chat_response: Optional[str]
     task_action: Optional[str]
+    world_context: Optional[str]
 
 class ConversationManager:
-    def __init__(self):
+    def __init__(self, lazy: bool = True):
         from collections import deque
         self.intent_classifier = IntentClassifier()
-        self.intent_classifier._load()
-        self.graph = self._build_graph()
+        self.graph = None
+        if lazy:
+            self.intent_classifier.start_background_load()
+        else:
+            self.intent_classifier._load()
+            self.graph = self._build_graph()
         self.history = deque(maxlen=6)  # Store last 6 messages (3 turns)
 
     def _build_graph(self):
+        from langgraph.graph import StateGraph, END
         workflow = StateGraph(AgentState)
         
         # Add Nodes
@@ -43,9 +48,10 @@ class ConversationManager:
             intent = state["intent"]
             # Pure conversational intents - handled by the chat LLM node
             chat_intents = {"general_emotion_chat", "information_question"}
-            # Always route scheduling/reminder/calendar to task handler
+            # Always route scheduling/reminder/calendar/creation to task handler
             task_override_intents = {"calendar", "reminder", "email", "messaging", "inside_device",
-                                     "web_search", "navigation", "music", "vision_request"}
+                                     "web_search", "navigation", "music", "vision_request",
+                                     "blender_animation", "game_builder"}
             if intent in task_override_intents:
                 return "handle_task"
             if intent in chat_intents:
@@ -91,7 +97,11 @@ class ConversationManager:
                 "'I do not appear to have that information at hand, sir, but I shall endeavour to find out.'"
             )
 
+            world_ctx = state.get("world_context") or ""
+            ctx_block = f"ACTIVE SYSTEM CONTEXT:\n{world_ctx}\n\n" if world_ctx else ""
+
             prompt = (
+                f"{ctx_block}"
                 f"RECENT CONVERSATION:\n{history_text}\n\n"
                 f"USER: {state['input_text']}\n\n"
                 "Reply directly to the user in one concise paragraph."
@@ -115,9 +125,9 @@ class ConversationManager:
         # This flags the command to be sent to OmniParser / device control
         return {"task_action": state["input_text"]}
 
-    def process(self, text: str) -> dict:
+    def process(self, text: str, world_state: Any = None) -> dict:
         """
-        Process an input utterance through the graph.
+        Process an input utterance through the graph (lazy-building graph on first use).
         """
         import re
         emotion = "neutral"
@@ -125,15 +135,26 @@ class ConversationManager:
         if match:
             emotion = match.group(1)
             text = match.group(2)
-            
+
+        world_ctx = ""
+        if world_state is not None and hasattr(world_state, "summary"):
+            try:
+                world_ctx = world_state.summary()[:800]
+            except Exception:
+                world_ctx = ""
+
+        if self.graph is None:
+            self.graph = self._build_graph()
+
         initial_state = {
             "input_text": text,
             "emotion": emotion,
             "intent": "",
             "intent_score": 0.0,
             "chat_response": None,
-            "task_action": None
+            "task_action": None,
+            "world_context": world_ctx,
         }
-        
+
         result = self.graph.invoke(initial_state)
         return result

@@ -51,7 +51,7 @@ class Task:
     """
     command: str
     priority: int = 5
-    max_retries: int = 3
+    max_retries: int = 1  # Phase 10: Try once, then RecoveryWaterfall handles all retries.
     context: dict[str, Any] = field(default_factory=dict)
     retries: int = field(default=0, compare=False, repr=False)
 
