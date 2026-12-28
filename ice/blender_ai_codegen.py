@@ -363,7 +363,8 @@ BLENDER 4.x / 5.3 API STRICT CONVENTIONS (Prevent fatal exceptions):
 23. Principled BSDF inputs: use "Specular IOR Level", "Subsurface Weight", "Transmission Weight", "Coat Weight", "Emission Color".
 24. BMesh safety: If you modify a bmesh (add/delete verts or faces) and index into bm.verts[i] or bm.faces[i],
     you MUST call bm.verts.ensure_lookup_table() or bm.faces.ensure_lookup_table() immediately before indexing.
-25. Assemble parts using primitives: Prefer composing complex objects (spaceships, robots, vehicles) by combining multiple primitive meshes (cubes, cylinders, cones, spheres) transformed via location, rotation_euler, and scale.
+    To convert a BMesh to a Mesh, ALWAYS use `mesh = bpy.data.meshes.new('Name'); bm.to_mesh(mesh); bm.free()` — NEVER call `bpy.data.meshes.new_from_object(bm)`!
+25. Assemble parts using primitives: Prefer composing complex objects (spaceships, robots, vehicles, statues, buildings) by combining multiple primitive meshes (cubes, cylinders, cones, spheres) transformed via location, rotation_euler, and scale. Keep code modular with loops/helpers (under ~180 lines) so it never truncates.
 
 PERFORMANCE RULES (non-negotiable for headless execution):
 - For single objects: 5-15 well-crafted parts. For large scenes (kingdoms, cities, forests): HONOR all counts requested by the user (e.g. 52 houses, 4 gardens, trees).
@@ -543,7 +544,7 @@ def _call_groq(system_prompt: str, user_msg: str, model: str) -> str:
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_msg},
         ],
-        "max_tokens": 4096,
+        "max_tokens": 8192,
         "temperature": 0.3,
     }
     with httpx.Client(timeout=45.0) as client:
@@ -569,7 +570,7 @@ def _call_openrouter(system_prompt: str, user_msg: str) -> str:
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_msg},
         ],
-        "max_tokens": 4096,
+        "max_tokens": 8192,
         "temperature": 0.3,
     }
     with httpx.Client(timeout=45.0) as client:
@@ -670,7 +671,7 @@ def _call_ollama_blender(system_prompt: str, user_msg: str) -> str:
             {"role": "user", "content": user_msg},
         ],
         "stream": False,
-        "options": {"temperature": 0.2, "num_predict": 4096},
+        "options": {"temperature": 0.2, "num_predict": 1536},
     }
     resp = httpx.post(
         f"{base}/api/chat",

@@ -35,6 +35,19 @@ _MIN_IDLE_INTERVAL: float = 1.5
 # SSIM threshold: skip anomaly comparison when the screen is virtually identical.
 _SSIM_SKIP_THRESHOLD: float = 0.98
 
+# Fast Rust pre-gate: skip heavy SSIM if <0.5% of pixels shifted by >12 luma.
+_FAST_DIFF_THRESHOLD: int = 12
+_FAST_DIFF_SKIP_RATIO: float = 0.005
+
+
+def _fast_frame_diff_ratio(prev_bytes: bytes, curr_bytes: bytes) -> Optional[float]:
+    """Use compiled Rust `ice_core.frame_diff_ratio` (~2.7 ms @ 1080p) when available."""
+    try:
+        import ice_core
+        return float(ice_core.frame_diff_ratio(prev_bytes, curr_bytes, _FAST_DIFF_THRESHOLD))
+    except ImportError:
+        return None
+
 
 class ScreenMonitor:
     def __init__(self, fps: float = 1.0):
@@ -106,6 +119,10 @@ class ScreenMonitor:
                     if last_idle_frame is not None:
                         arr_prev = np.array(last_idle_frame.convert("L"))
                         arr_curr = np.array(curr_frame.convert("L"))
+                        fast_ratio = _fast_frame_diff_ratio(arr_prev.tobytes(), arr_curr.tobytes())
+                        if fast_ratio is not None and fast_ratio < _FAST_DIFF_SKIP_RATIO:
+                            logger.debug(f"[Monitor] Idle frame unchanged (fast_diff={fast_ratio:.4f}) — skip SSIM.")
+                            continue
                         ssim_fn = self._get_ssim()
                         if ssim_fn == "mse":
                             mse = float(np.mean((arr_curr.astype(np.float32) - arr_prev.astype(np.float32)) ** 2))
@@ -124,6 +141,11 @@ class ScreenMonitor:
 
                 arr_before = np.array(baseline.convert("L"))
                 arr_after  = np.array(curr_frame.convert("L"))
+
+                fast_ratio = _fast_frame_diff_ratio(arr_before.tobytes(), arr_after.tobytes())
+                if fast_ratio is not None and fast_ratio < _FAST_DIFF_SKIP_RATIO:
+                    logger.debug(f"[Monitor] Screen unchanged during execution (fast_diff={fast_ratio:.4f}) — skip SSIM.")
+                    continue
 
                 ssim_fn = self._get_ssim()
                 if ssim_fn == "mse":
