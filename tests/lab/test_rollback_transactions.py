@@ -32,9 +32,12 @@ class TestRollbackTransactions(unittest.TestCase):
             description="Mock candidate"
         )
         
-        # Windows forbids paths with < > : " | ? *
-        bad_dir = os.path.join(self.test_dir, 'v1_<bad>')
-        success = self.activator.activate(manifest, bad_dir)
+        from unittest.mock import patch
+
+        # Cross-platform failure simulation (independent of OS filename rules)
+        bad_dir = os.path.join(self.test_dir, "v1_fail")
+        with patch("ice.lab.optimizer.promotion.os.makedirs", side_effect=OSError("disk full")):
+            success = self.activator.activate(manifest, bad_dir)
         
         # It should fail and rollback
         self.assertFalse(success)

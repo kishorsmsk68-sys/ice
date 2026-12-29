@@ -6,6 +6,7 @@ import os
 import json
 import shutil
 import hashlib
+from loguru import logger
 
 @dataclass
 class PromotionDecision:
@@ -82,6 +83,7 @@ class TransactionalActivator:
             return True
             
         except Exception as e:
+            logger.warning(f"[TransactionalActivator] Activation failed; rolling back: {e}")
             # Rollback
             if os.path.exists(temp_manifest_path):
                 os.remove(temp_manifest_path)

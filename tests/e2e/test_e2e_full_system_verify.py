@@ -76,7 +76,9 @@ def test_blender_animation_script_generation_and_syntax():
     from ice.blender_generator import detect_animation_intent, build_blender_animation_script
 
     assert detect_animation_intent("create a blender animation of a bouncing ball") is True
-    script = build_blender_animation_script("create a blender animation of a bouncing ball", end_frame=24)
+    script = build_blender_animation_script(
+        "create a blender animation of a bouncing ball", end_frame=24, use_ai=False
+    )
     assert "bpy" in script
     assert "keyframe_insert" in script
     ast.parse(script)
@@ -95,6 +97,7 @@ def test_blender_real_headless_execution_if_installed(tmp_path):
         "create a blender turntable animation of a cube",
         output_blend=str(out_blend).replace("\\", "/"),
         end_frame=12,
+        use_ai=False,
     )
     script_path = tmp_path / "e2e_anim.py"
     script_path.write_text(script, encoding="utf-8")

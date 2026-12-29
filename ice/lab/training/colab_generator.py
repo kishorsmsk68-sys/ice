@@ -64,7 +64,7 @@ class ColabNotebookGenerator:
                 "We will write the training script directly to the Colab environment."
             ]),
             self._code_cell(
-                ["%%writefile colab_train.py"] + Path(r"d:\ice\ice\lab\training\colab_train.py").read_text(encoding="utf-8").splitlines()
+                ["%%writefile colab_train.py"] + (Path(__file__).resolve().parent / "colab_train.py").read_text(encoding="utf-8").splitlines()
             ),
             self._code_cell([
                 "# Copy the bundle from Google Drive (or modify path if uploaded directly)",
