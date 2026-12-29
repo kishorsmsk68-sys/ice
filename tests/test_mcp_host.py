@@ -68,3 +68,28 @@ def test_audit_records_completion(tmp_path):
     content = (tmp_path / "mcp.jsonl").read_text(encoding="utf-8")
     assert "mcp_call_proposed" in content
     assert "mcp_call_completed" in content
+
+
+def test_read_tool_retries_transient_failure_and_logs(tmp_path, monkeypatch):
+    from unittest.mock import patch
+
+    host, connection = build_host(tmp_path)
+    attempts = {"count": 0}
+    orig_call = connection.call_tool
+
+    def flaky_call(name, arguments):
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            raise RuntimeError("temporary glitch")
+        return orig_call(name, arguments)
+
+    monkeypatch.setattr(connection, "call_tool", flaky_call)
+    with patch("ice.mcp.host.time.sleep") as mock_sleep:
+        result = host.call("gmail", "search_messages", {"query": "is:unread"}, task_id="task-retry")
+
+    assert result.structured_content == {"ok": True}
+    assert attempts["count"] == 2
+    assert mock_sleep.called
+    audit_text = (tmp_path / "mcp.jsonl").read_text(encoding="utf-8")
+    assert "mcp_call_failed" in audit_text
+    assert "mcp_call_completed" in audit_text

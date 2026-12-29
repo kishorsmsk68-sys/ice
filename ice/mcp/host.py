@@ -6,6 +6,8 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from loguru import logger
+
 from ice.mcp.audit import MCPAuditLog
 from ice.config import cfg
 from ice.mcp.policy import is_allowed, requires_approval
