@@ -13,7 +13,9 @@ The network operates on a Deskflow-like client-server topology:
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
+import os
 import socket
 import threading
 from typing import Any, Callable
@@ -83,13 +85,23 @@ def broadcast_coordinator(port: int) -> Zeroconf:
 class NetworkCoordinator:
     """Central relay node. Tracks active devices and routes state handoffs."""
     
-    def __init__(self, port: int = 8765):
+    def __init__(self, port: int = 8765, shared_secret: str | None = None):
         self.port = port
-        self.registry: dict[str, websockets.WebSocketServerProtocol] = {}
+        self.shared_secret = (
+            shared_secret
+            if shared_secret is not None
+            else os.environ.get("ICE_COORDINATOR_SECRET", "")
+        )
+        self.registry: dict[str, Any] = {}
         self.active_device_id: str | None = None
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._run_loop, daemon=True)
         self._zc: Zeroconf | None = None
+
+    def _is_authorized(self, provided: Any) -> bool:
+        if not self.shared_secret or not isinstance(provided, str) or not provided:
+            return False
+        return hmac.compare_digest(provided, self.shared_secret)
 
     def start(self):
         self._zc = broadcast_coordinator(self.port)
@@ -101,24 +113,36 @@ class NetworkCoordinator:
         self._loop.run_until_complete(start_server)
         self._loop.run_forever()
 
-    async def _handle_client(self, websocket, path):
+    async def _handle_client(self, websocket, path=None):
         device_id = None
+        authenticated = False
         try:
             async for message in websocket:
                 data = json.loads(message)
                 msg_type = data.get("type")
-                
+
                 if msg_type == "register":
+                    if not self._is_authorized(data.get("secret")):
+                        logger.warning("[Coordinator] Rejected unauthorized register attempt.")
+                        await websocket.send(json.dumps({"type": "error", "error": "unauthorized"}))
+                        await websocket.close(code=1008, reason="Unauthorized")
+                        return
+                    authenticated = True
                     device_id = data["device_id"]
                     self.registry[device_id] = websocket
                     logger.info(f"[Coordinator] Device registered: {device_id}")
-                    
+
                     # If first device, make it active
                     if not self.active_device_id:
                         self.active_device_id = device_id
                         await self._send(device_id, {"type": "activate"})
-                        
+
                 elif msg_type == "handoff":
+                    if not authenticated or not self._is_authorized(data.get("secret")):
+                        logger.warning("[Coordinator] Rejected unauthorized handoff attempt.")
+                        await websocket.send(json.dumps({"type": "error", "error": "unauthorized"}))
+                        await websocket.close(code=1008, reason="Unauthorized")
+                        return
                     target = data.get("target_id")
                     if target in self.registry:
                         logger.info(f"[Coordinator] Handoff {device_id} -> {target}")
@@ -150,10 +174,21 @@ class NetworkCoordinator:
 class NetworkNode:
     """Agent node that connects to the Coordinator."""
     
-    def __init__(self, device_id: str, on_activate: Callable, on_deactivate: Callable):
+    def __init__(
+        self,
+        device_id: str,
+        on_activate: Callable,
+        on_deactivate: Callable,
+        shared_secret: str | None = None,
+    ):
         self.device_id = device_id
         self.on_activate = on_activate
         self.on_deactivate = on_deactivate
+        self.shared_secret = (
+            shared_secret
+            if shared_secret is not None
+            else os.environ.get("ICE_COORDINATOR_SECRET", "")
+        )
         self.ws = None
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._run_loop, daemon=True)
@@ -177,7 +212,8 @@ class NetworkNode:
                 # Register
                 await websocket.send(json.dumps({
                     "type": "register",
-                    "device_id": self.device_id
+                    "device_id": self.device_id,
+                    "secret": self.shared_secret,
                 }))
                 
                 # Listen for commands
@@ -203,7 +239,8 @@ class NetworkNode:
             payload = {
                 "type": "handoff",
                 "target_id": target_id,
-                "task_stack": task_stack
+                "task_stack": task_stack,
+                "secret": self.shared_secret,
             }
             asyncio.run_coroutine_threadsafe(
                 self.ws.send(json.dumps(payload)),
