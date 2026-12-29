@@ -18,12 +18,15 @@ Features:
 
 from __future__ import annotations
 
+import hmac
 import json
 import queue
+import secrets
 import threading
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any, Callable
+from urllib.parse import parse_qs, urlparse
 
 from loguru import logger
 
@@ -559,7 +562,7 @@ function greetUser(name) {
   // Also send greeting to agent so it can speak it aloud
   fetch('/command', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-Ice-Token': ICE_TOKEN },
     body: JSON.stringify({ text: `[FACE_RECOGNIZED] User identified as ${displayName}. Please greet them warmly by name.` }),
   }).catch(() => {});
 }
@@ -678,7 +681,7 @@ function onHandsResults(results) {
 
     fetch('/gesture', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-Ice-Token': ICE_TOKEN },
       body: JSON.stringify(payload),
     }).catch(()=>{});
   }
@@ -758,7 +761,7 @@ function captureAndSend() {
 
   fetch('/vision', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-Ice-Token': ICE_TOKEN },
     body: JSON.stringify({ frame: dataUrl }),
   })
   .then(r => r.json())
@@ -852,9 +855,11 @@ function handleEvent(ev) {
   }
 }
 
+const ICE_TOKEN = __ICE_UI_TOKEN__;
+
 function connect() {
   if (es) { try { es.close(); } catch(_) {} }
-  es = new EventSource('/events');
+  es = new EventSource('/events?token=' + encodeURIComponent(ICE_TOKEN));
   es.onopen  = () => { connDot.className = 'cdot connected'; connLabel.textContent = 'Live'; };
   es.onerror = () => { connDot.className = 'cdot disconnected'; connLabel.textContent = 'Reconnecting…'; setTimeout(connect, 3000); };
   es.onmessage = (e) => { try { handleEvent(JSON.parse(e.data)); } catch(_) {} };
@@ -868,7 +873,7 @@ function sendCommand(text) {
   setTimeout(() => sendBtn.disabled = false, 500);
   fetch('/command', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-Ice-Token': ICE_TOKEN },
     body: JSON.stringify({ text }),
   }).catch(err => addMsg('error', `Failed to send: ${esc(err.message)}`));
 }
@@ -924,32 +929,82 @@ class _Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass  # silence default request logging
 
-    def _cors_headers(self):
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+    def _allowed_hosts(self) -> set[str]:
+        hosts = {"127.0.0.1", "localhost", "::1", "[::1]"}
+        server_host = str(getattr(self.server, "server_address", ("",))[0] or "").lower().strip()
+        if server_host and server_host not in ("0.0.0.0", "::"):
+            hosts.add(server_host)
+        return hosts
+
+    def _is_valid_host_and_origin(self) -> bool:
+        allowed = self._allowed_hosts()
+        host_hdr = (self.headers.get("Host") or "").strip().lower()
+        if host_hdr:
+            parsed_host = urlparse(f"http://{host_hdr}").hostname or ""
+            if parsed_host.lower() not in allowed:
+                return False
+        origin_hdr = (self.headers.get("Origin") or "").strip()
+        if origin_hdr:
+            parsed_origin = urlparse(origin_hdr)
+            origin_host = (parsed_origin.hostname or "").lower()
+            if origin_host not in allowed or parsed_origin.scheme not in ("http", "https"):
+                return False
+        return True
+
+    def _has_valid_token(self, query_params: dict[str, list[str]]) -> bool:
+        expected = getattr(self.server, "auth_token", None)
+        if not expected:
+            return False
+        provided = (self.headers.get("X-Ice-Token") or "").strip()
+        if not provided:
+            vals = query_params.get("token") or []
+            if vals:
+                provided = vals[0].strip()
+        if not provided:
+            return False
+        return hmac.compare_digest(provided, expected)
+
+    def _reject(self, code: int, msg: str) -> None:
+        body = json.dumps({"error": msg}).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(body)
 
     def do_OPTIONS(self):
+        if not self._is_valid_host_and_origin():
+            self._reject(403, "Forbidden origin or host")
+            return
         self.send_response(204)
-        self._cors_headers()
         self.end_headers()
 
     def do_GET(self):
-        if self.path in ("/", "/index.html"):
-            body = _HTML.encode("utf-8")
+        if not self._is_valid_host_and_origin():
+            self._reject(403, "Forbidden origin or host")
+            return
+        parsed = urlparse(self.path)
+        path = parsed.path
+        query = parse_qs(parsed.query)
+
+        if path in ("/", "/index.html"):
+            token = getattr(self.server, "auth_token", "")
+            body = _HTML.replace("__ICE_UI_TOKEN__", json.dumps(token)).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
-            self._cors_headers()
             self.end_headers()
             self.wfile.write(body)
 
-        elif self.path == "/events":
+        elif path == "/events":
+            if not self._has_valid_token(query):
+                self._reject(401, "Unauthorized")
+                return
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
             self.send_header("Connection", "keep-alive")
-            self._cors_headers()
             self.end_headers()
 
             q: queue.Queue = queue.Queue(maxsize=100)
@@ -984,7 +1039,7 @@ class _Handler(BaseHTTPRequestHandler):
                     except ValueError:
                         pass
 
-        elif self.path == "/status":
+        elif path == "/status":
             body = json.dumps({
                 "status": "ok",
                 "events": len(_event_log),
@@ -993,7 +1048,6 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
-            self._cors_headers()
             self.end_headers()
             self.wfile.write(body)
 
@@ -1003,9 +1057,22 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         content_length = int(self.headers.get("Content-Length", 0))
+        if not self._is_valid_host_and_origin():
+            if 0 < content_length <= 65536:
+                self.rfile.read(content_length)
+            self._reject(403, "Forbidden origin or host")
+            return
+        parsed = urlparse(self.path)
+        path = parsed.path
+        query = parse_qs(parsed.query)
+        if not self._has_valid_token(query):
+            if 0 < content_length <= 65536:
+                self.rfile.read(content_length)
+            self._reject(401, "Unauthorized")
+            return
         body_bytes = self.rfile.read(content_length)
 
-        if self.path == "/command":
+        if path == "/command":
             try:
                 data = json.loads(body_bytes.decode("utf-8"))
                 text = data.get("text", "").strip()
@@ -1015,16 +1082,14 @@ class _Handler(BaseHTTPRequestHandler):
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(response)))
-                self._cors_headers()
                 self.end_headers()
                 self.wfile.write(response)
             except Exception as e:
                 logger.error(f"[UI] POST /command error: {e}")
                 self.send_response(400)
-                self._cors_headers()
                 self.end_headers()
 
-        elif self.path == "/vision":
+        elif path == "/vision":
             # ── Face recognition endpoint ─────────────────────────────────────
             try:
                 from ice.face_recognition_server import process_frame
@@ -1043,7 +1108,6 @@ class _Handler(BaseHTTPRequestHandler):
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(response)))
-                self._cors_headers()
                 self.end_headers()
                 self.wfile.write(response)
             except Exception as e:
@@ -1052,11 +1116,10 @@ class _Handler(BaseHTTPRequestHandler):
                 self.send_response(200)   # keep 200 so JS doesn't treat as connection error
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(err_body)))
-                self._cors_headers()
                 self.end_headers()
                 self.wfile.write(err_body)
 
-        elif self.path == "/gesture":
+        elif path == "/gesture":
             # ── Hand Gesture endpoint ─────────────────────────────────────────
             try:
                 from ice.gesture_controller import process_gesture
@@ -1066,13 +1129,11 @@ class _Handler(BaseHTTPRequestHandler):
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(response)))
-                self._cors_headers()
                 self.end_headers()
                 self.wfile.write(response)
             except Exception as e:
                 logger.error(f"[UI] POST /gesture error: {e}")
                 self.send_response(400)
-                self._cors_headers()
                 self.end_headers()
 
         else:
@@ -1088,9 +1149,10 @@ class UIServer:
     Streams agent events to browsers via Server-Sent Events.
     """
 
-    def __init__(self, host: str = "0.0.0.0", port: int = 7860) -> None:
+    def __init__(self, host: str = "127.0.0.1", port: int = 7860) -> None:
         self.host = host
         self.port = port
+        self.auth_token: str = secrets.token_urlsafe(32)
         self._server: HTTPServer | None = None
         self.command_queue: InterventionCommandQueue = InterventionCommandQueue()
 
@@ -1109,13 +1171,14 @@ class UIServer:
     def start(self) -> None:
         try:
             self._server = HTTPServer((self.host, self.port), _Handler)
+            self._server.auth_token = self.auth_token  # type: ignore[attr-defined]
             thread = threading.Thread(
                 target=self._server.serve_forever,
                 daemon=True,
                 name="ice-ui",
             )
             thread.start()
-            logger.success(f"[UI] Dashboard running → http://localhost:{self.port}")
+            logger.success(f"[UI] Dashboard running → http://{self.host}:{self.port}")
         except OSError as e:
             logger.error(f"[UI] Could not start server on port {self.port}: {e}")
 
