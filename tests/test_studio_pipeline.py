@@ -114,7 +114,7 @@ def test_threejs_studio_and_godot_export_share_manifest(tmp_path):
 
 def test_image_to_3d_colab_notebook_is_valid_json():
     for fname in ("ICE_ImageTo3D_Colab.ipynb", "ICE_Hunyuan3D_Colab.ipynb"):
-        nb_path = Path(r"D:\ice") / fname
+        nb_path = Path(__file__).resolve().parents[1] / fname
         assert nb_path.exists(), fname
         nb = json.loads(nb_path.read_text(encoding="utf-8"))
         assert nb["nbformat"] == 4

@@ -5,12 +5,13 @@ from ice.lab.environment.mock import MockEnvironment
 from ice.lab.evaluation.evaluator import Evaluator, MetricsAggregator
 from ice.lab.optimizer.promotion import PromotionGate, TransactionalActivator
 from ice.lab.schema import Action, CandidateManifest, CandidateType
+from pathlib import Path
 import os
 import shutil
 
 class TestEndToEndLoop(unittest.TestCase):
     def setUp(self):
-        self.test_dir = "D:\\ICE\\models\\champions_e2e"
+        self.test_dir = str(Path(__file__).resolve().parents[2] / "models" / "champions_e2e")
         from ice.lab.config import config
         config.CHAMPION_ROOT = self.test_dir
         os.makedirs(self.test_dir, exist_ok=True)

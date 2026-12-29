@@ -21,7 +21,7 @@ def test_youtube_shortcut_does_not_swallow_multi_site_commands():
 def test_executive_guards_multi_target_auto_complete():
     from pathlib import Path
 
-    src = Path(r"D:\ice\ice\kernel\executive.py").read_text(encoding="utf-8")
+    src = (Path(__file__).resolve().parents[1] / "ice" / "kernel" / "executive.py").read_text(encoding="utf-8")
     assert "_SINGLE_APP_TERMINAL" in src
     assert "_is_multi_target" in src
     assert "action.action_type in _SINGLE_APP_TERMINAL and _is_multi_target" in src
@@ -30,6 +30,6 @@ def test_executive_guards_multi_target_auto_complete():
 def test_google_workspace_create_event_unpacks_dict_dates():
     from pathlib import Path
 
-    src = Path(r"D:\ice\ice\mcp\servers\google_workspace_server.py").read_text(encoding="utf-8")
+    src = (Path(__file__).resolve().parents[1] / "ice" / "mcp" / "servers" / "google_workspace_server.py").read_text(encoding="utf-8")
     assert "isinstance(start, dict)" in src
     assert "isinstance(end, dict)" in src

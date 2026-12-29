@@ -13,6 +13,7 @@ as BLOCKED with a reason — it never pretends to pass.
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import shutil
 import unittest
 
@@ -23,7 +24,7 @@ from ice.lab.evaluation.evaluator import Evaluator
 from ice.lab.evaluation.verifier import DeterministicVerifier
 from ice.lab.schema import Action
 
-WORKSPACE_ROOT = r"D:\ICE\lab_test_workspace"
+WORKSPACE_ROOT = str(Path(__file__).resolve().parents[2] / "lab_test_workspace")
 CONTENT = "ICE Phase 1 safe benchmark content.\n"
 FILENAME = "phase1_safe_test.txt"
 

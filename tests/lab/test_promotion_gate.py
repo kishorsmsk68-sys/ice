@@ -1,13 +1,14 @@
 import unittest
 from ice.lab.optimizer.promotion import PromotionGate, TransactionalActivator
 from ice.lab.schema import CandidateManifest, CandidateType
+from pathlib import Path
 import os
 import shutil
 
 class TestPromotionGate(unittest.TestCase):
     def setUp(self):
         self.gate = PromotionGate()
-        self.test_dir = "D:\\ICE\\models\\champions_test"
+        self.test_dir = str(Path(__file__).resolve().parents[2] / "models" / "champions_test")
         from ice.lab.config import config
         config.CHAMPION_ROOT = self.test_dir
         os.makedirs(self.test_dir, exist_ok=True)

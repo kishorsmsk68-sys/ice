@@ -88,9 +88,10 @@ def test_detect_animation_type_and_intent():
     ],
 )
 def test_animation_templates_valid_python_and_key_symbols(prompt, expected_symbol):
+    repo_root = Path(__file__).resolve().parents[1]
     script = build_blender_animation_script(
         prompt,
-        output_blend="D:/ice/outputs/blender/test.blend",
+        output_blend=(repo_root / "outputs" / "blender" / "test.blend").as_posix(),
         render=False,
         use_ai=False,
     )
@@ -102,11 +103,12 @@ def test_animation_templates_valid_python_and_key_symbols(prompt, expected_symbo
 
 
 def test_animation_options_dynamics_viewport_and_render_formats():
+    repo_root = Path(__file__).resolve().parents[1]
     script_mp4 = build_blender_animation_script(
         "turntable",
-        output_blend="D:/ice/outputs/blender/t.blend",
+        output_blend=(repo_root / "outputs" / "blender" / "t.blend").as_posix(),
         render=True,
-        render_dir="D:/ice/outputs/blender/renders",
+        render_dir=(repo_root / "outputs" / "blender" / "renders").as_posix(),
         render_format="MP4",
         fps=30,
         end_frame=60,
@@ -159,7 +161,7 @@ def test_unified_blender_generator_routing_preserves_static_and_routes_animation
 
 
 def test_act_run_blender_script_never_uses_fallback_sculpture():
-    act_src = Path("D:/ice/ice/act.py").read_text(encoding="utf-8")
+    act_src = (Path(__file__).resolve().parents[1] / "ice" / "act.py").read_text(encoding="utf-8")
     assert "_generate_fallback_sculpture" not in act_src
     assert "--python-exit-code" in act_src
 

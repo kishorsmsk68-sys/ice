@@ -558,7 +558,7 @@ class TestStandaloneTrainingRunner(unittest.TestCase):
             self.assertIn("file_checksums", manifest)
 
     def test_colab_notebook_structure_and_non_blocking_cells(self):
-        nb_path = Path(r"D:\ice\ICE_Qwen_Colab_Trainer.ipynb")
+        nb_path = Path(__file__).resolve().parents[1] / "ICE_Qwen_Colab_Trainer.ipynb"
         self.assertTrue(nb_path.exists(), "Notebook file missing")
 
         with open(nb_path, "r", encoding="utf-8") as f:

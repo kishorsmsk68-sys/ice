@@ -64,7 +64,7 @@ def test_fetch_code_from_ai_prefers_local_ice_blender_then_falls_back(monkeypatc
 
 
 def test_blender_dataset_is_valid_jsonl_and_python():
-    path = Path(r"D:\ice\data\blender\blender_train.jsonl")
+    path = Path(__file__).resolve().parents[1] / "data" / "blender" / "blender_train.jsonl"
     assert path.exists()
     lines = path.read_text(encoding="utf-8").strip().splitlines()
     assert len(lines) >= 5

@@ -46,7 +46,7 @@ def test_rust_split_multi_command_and_execute_all_targets():
 
 
 def test_rust_skill_md_progressive_disclosure():
-    reg = SkillRegistry(Path(r"D:\ice\skills"))
+    reg = SkillRegistry(Path(__file__).resolve().parents[1] / "skills")
     assert "file-explorer-ops" in reg.compact_catalog()
     matched = reg.match("delete a file and create a folder in explorer", top_k=1)
     assert len(matched) == 1

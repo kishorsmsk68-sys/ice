@@ -64,7 +64,7 @@ def test_selective_retrieval_enforces_budget_and_dedupes(tmp_path):
 
 def test_seed_from_idea_bank_markdown(tmp_path):
     mem = SelectiveChatRetriever(db_path=tmp_path / "ideas.db")
-    idea_bank = Path(r"D:\ice\IDEA_BANK.md")
+    idea_bank = Path(__file__).resolve().parents[1] / "IDEA_BANK.md"
     if idea_bank.exists():
         count = mem.seed_from_markdown(idea_bank, topic="idea", pinned=True)
         assert count >= 3
