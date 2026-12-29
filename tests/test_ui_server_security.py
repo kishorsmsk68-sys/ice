@@ -150,6 +150,32 @@ def test_events_accepts_valid_token_header(running_ui):
     assert resp.getheader("Access-Control-Allow-Origin") is None
     assert "text/event-stream" in (resp.getheader("Content-Type") or "")
     conn.close()
-    # Wake SSE loop so single-threaded HTTPServer can exit cleanly during Task 1 teardown
-    ui.emit("close_probe", "done")
-    ui.emit("close_probe", "done")
+
+
+def test_command_responds_while_events_sse_is_open(running_ui):
+    """Task 2: ThreadingHTTPServer handles /command and /status while /events SSE stays open."""
+    ui, port = running_ui
+    sse = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+    sse.request("GET", f"/events?token={ui.auth_token}")
+    sse_resp = sse.getresponse()
+    assert sse_resp.status == 200
+    assert "text/event-stream" in (sse_resp.getheader("Content-Type") or "")
+    try:
+        with patch("ice.ui_server.get_ui", return_value=ui):
+            status, _, _ = _req(
+                port,
+                "POST",
+                "/command",
+                body={"text": "concurrent command"},
+                headers={"X-Ice-Token": ui.auth_token},
+            )
+        assert status == 200
+        assert ui.pop_command() == "concurrent command"
+
+        status, _, body = _req(port, "GET", "/status")
+        assert status == 200
+        payload = json.loads(body.decode("utf-8"))
+        assert payload["status"] == "ok"
+        assert payload["clients"] >= 1
+    finally:
+        sse.close()

@@ -24,7 +24,7 @@ import queue
 import secrets
 import threading
 from datetime import datetime
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable
 from urllib.parse import parse_qs, urlparse
 
@@ -1040,10 +1040,13 @@ class _Handler(BaseHTTPRequestHandler):
                         pass
 
         elif path == "/status":
+            with _log_lock:
+                event_count = len(_event_log)
+                client_count = len(_clients)
             body = json.dumps({
                 "status": "ok",
-                "events": len(_event_log),
-                "clients": len(_clients),
+                "events": event_count,
+                "clients": client_count,
             }).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -1153,7 +1156,7 @@ class UIServer:
         self.host = host
         self.port = port
         self.auth_token: str = secrets.token_urlsafe(32)
-        self._server: HTTPServer | None = None
+        self._server: ThreadingHTTPServer | None = None
         self.command_queue: InterventionCommandQueue = InterventionCommandQueue()
 
     def set_intervention_handler(self, handler: Callable[[str], bool] | None) -> None:
@@ -1170,7 +1173,8 @@ class UIServer:
 
     def start(self) -> None:
         try:
-            self._server = HTTPServer((self.host, self.port), _Handler)
+            self._server = ThreadingHTTPServer((self.host, self.port), _Handler)
+            self._server.daemon_threads = True
             self._server.auth_token = self.auth_token  # type: ignore[attr-defined]
             thread = threading.Thread(
                 target=self._server.serve_forever,
@@ -1211,10 +1215,13 @@ class UIServer:
 
 # ── Singleton ─────────────────────────────────────────────────────────────────
 _ui: UIServer | None = None
+_ui_lock = threading.Lock()
 
 
 def get_ui() -> UIServer:
     global _ui
     if _ui is None:
-        _ui = UIServer()
+        with _ui_lock:
+            if _ui is None:
+                _ui = UIServer()
     return _ui
