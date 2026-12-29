@@ -242,6 +242,28 @@ class Executive:
             screen_summary = str(snapshot.detected_elements[:5]) if snapshot.detected_elements else ""
             verdict = safety_gate.evaluate(action, transcript=prompt, screen_text=screen_summary)
 
+            # Second-opinion consensus gate for stalled/flagged actions
+            if verdict.allow:
+                from ice.kernel.router import get_router
+                router = get_router()
+                stall_count = 1 if self.recovery.detect_stall(snapshot) else 0
+                route_plan = router.plan_route(prompt, snapshot, stall_count=stall_count)
+                if getattr(action, "needs_second_opinion", False) or route_plan.needs_second_opinion:
+                    try:
+                        second_ok = bool(router.get_second_opinion(prompt, action, screen_summary=screen_summary))
+                    except Exception as sec_err:
+                        logger.warning(f"[Executive] Second opinion check failed: {sec_err}. Requiring user confirmation.")
+                        second_ok = False
+                    if not second_ok:
+                        from ice.kernel.models import SafetyVerdict
+                        verdict = SafetyVerdict(
+                            allow=False,
+                            needs_confirm=True,
+                            reason="Second-opinion safety review did not approve this action.",
+                            risk=verdict.risk,
+                            origin=verdict.origin,
+                        )
+
             if not verdict.allow:
                 if verdict.needs_confirm:
                     logger.warning(f"[Executive] ⚠️ Safety Gate requires confirmation: {verdict.reason}")

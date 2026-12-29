@@ -107,8 +107,8 @@ class RiskRouter:
         """
         from ice.config import cfg
         if not cfg.gemini.is_configured:
-            logger.warning("[Router] Gemini not configured for second opinion. Skipping.")
-            return True
+            logger.warning("[Router] Gemini not configured for second opinion. Requiring confirmation.")
+            return False
 
         try:
             import httpx
