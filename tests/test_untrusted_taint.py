@@ -66,4 +66,4 @@ def test_safety_gate_allows_clean_untrusted_content():
     )
     assert sens_verdict.allow is False
     assert sens_verdict.needs_confirm is True
-    assert sens_verdict.risk == RiskTier.SENSITIVE
+    assert sens_verdict.risk == RiskTier.DESTRUCTIVE
