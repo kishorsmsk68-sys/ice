@@ -578,16 +578,28 @@ class Agent:
                     continue
                     
                 # ── Deterministic router (fast-path, no network) ──────────────────
-                # Gate before executing any voice-loop shortcut directly.
-                if self._gate_action(command, "shortcut", {"command": command}):
-                    if try_shortcut(command):
-                        logger.info(f"[Voice] Shortcut fast-path handled: '{command}'")
-                        app_name = command.replace("open ", "").replace("launch ", "").strip()
-                        say(f"Opening {app_name}, sir.")
-                        self._floating_ui.restore_after_task(f"Opened {app_name}")
+                # Look up the matched shortcut's explicit risk level before gating.
+                from ice.shortcuts import match_shortcut
+                matched_sc = match_shortcut(command)
+                if matched_sc is not None:
+                    sc_desc, sc_risk = matched_sc
+                    if self._gate_action(
+                        command,
+                        "shortcut",
+                        {
+                            "command": command,
+                            "shortcut_name": sc_desc,
+                            "shortcut_risk": sc_risk.name,
+                        },
+                    ):
+                        if try_shortcut(command):
+                            logger.info(f"[Voice] Shortcut fast-path handled: '{command}'")
+                            app_name = command.replace("open ", "").replace("launch ", "").strip()
+                            say(f"Opening {app_name}, sir.")
+                            self._floating_ui.restore_after_task(f"Opened {app_name}")
+                            continue
+                    else:
                         continue
-                else:
-                    continue
 
                 # ── LLM Clarification (only for complex commands) ──────────────────
                 # Skip for very short commands (1-2 words) — they are rarely misheard

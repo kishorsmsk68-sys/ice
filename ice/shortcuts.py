@@ -528,6 +528,63 @@ _SHORTCUT_MAP: list[tuple[str, callable, str]] = [
      _describe_screen, "Describe Screen (Vision Fast-Path)"),
 ]
 
+# Explicit risk level for every entry in _SHORTCUT_MAP (keyed by description).
+# Gate uses the matched shortcut's explicit risk, never keyword scanning on raw text.
+from ice.kernel.models import RiskTier as _RiskTier
+
+SHORTCUT_RISK_MAP: dict[str, _RiskTier] = {
+    "Show desktop (COM Object)": _RiskTier.SAFE,
+    "Minimize window": _RiskTier.SAFE,
+    "Maximize window": _RiskTier.SAFE,
+    "Close window (Alt+F4)": _RiskTier.DESTRUCTIVE,
+    "Close tab (Ctrl+W)": _RiskTier.DESTRUCTIVE,
+    "New tab (Ctrl+T)": _RiskTier.REVERSIBLE,
+    "Reopen tab": _RiskTier.REVERSIBLE,
+    "Fullscreen (F11)": _RiskTier.SAFE,
+    "Lock screen": _RiskTier.REVERSIBLE,
+    "Browser back (Alt+Left)": _RiskTier.REVERSIBLE,
+    "Refresh (F5)": _RiskTier.REVERSIBLE,
+    "Hard refresh": _RiskTier.REVERSIBLE,
+    "Select all": _RiskTier.REVERSIBLE,
+    "Copy": _RiskTier.REVERSIBLE,
+    "Paste": _RiskTier.REVERSIBLE,
+    "Cut": _RiskTier.REVERSIBLE,
+    "Undo": _RiskTier.REVERSIBLE,
+    "Redo": _RiskTier.REVERSIBLE,
+    "Save as": _RiskTier.REVERSIBLE,
+    "Save": _RiskTier.REVERSIBLE,
+    "Print": _RiskTier.REVERSIBLE,
+    "Find in page": _RiskTier.SAFE,
+    "Task Manager": _RiskTier.REVERSIBLE,
+    "Settings": _RiskTier.REVERSIBLE,
+    "File Explorer": _RiskTier.REVERSIBLE,
+    "Run dialog": _RiskTier.REVERSIBLE,
+    "Capture Fullscreen Screenshot": _RiskTier.SAFE,
+    "Zoom in": _RiskTier.SAFE,
+    "Zoom out": _RiskTier.SAFE,
+    "Reset zoom": _RiskTier.SAFE,
+    "Close all other tabs": _RiskTier.DESTRUCTIVE,
+    "Open specific application (OS Fast-Path)": _RiskTier.REVERSIBLE,
+    "Open File Explorer": _RiskTier.REVERSIBLE,
+    "Open Gmail": _RiskTier.REVERSIBLE,
+    "Close specific application (OS Fast-Path)": _RiskTier.DESTRUCTIVE,
+    "Close browser window": _RiskTier.DESTRUCTIVE,
+    "Open new browser tab": _RiskTier.REVERSIBLE,
+    "Open new tab in browser": _RiskTier.REVERSIBLE,
+    "Open YouTube": _RiskTier.REVERSIBLE,
+    "Describe Screen (Vision Fast-Path)": _RiskTier.SAFE,
+}
+
+
+def match_shortcut(command: str) -> tuple[str, _RiskTier] | None:
+    """Return (description, explicit_risk) for the first matching shortcut without executing it."""
+    import re
+    lower = (command or "").lower().strip()
+    for pattern, _action_fn, description in _SHORTCUT_MAP:
+        if re.search(pattern, lower):
+            return description, SHORTCUT_RISK_MAP.get(description, _RiskTier.REVERSIBLE)
+    return None
+
 
 _shortcut_session = None
 _shortcut_vocab = None

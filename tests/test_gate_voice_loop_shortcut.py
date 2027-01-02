@@ -58,7 +58,7 @@ def test_voice_loop_shortcut_approve():
 
 
 def test_voice_loop_shortcut_deny():
-    agent, listener = _run_one("shutdown pc")
+    agent, listener = _run_one("close window")
     deny = SafetyVerdict(
         allow=False, needs_confirm=True, reason="denied", risk=RiskTier.DESTRUCTIVE, origin=ActionOrigin.USER
     )

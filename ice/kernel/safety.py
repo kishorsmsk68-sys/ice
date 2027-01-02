@@ -41,11 +41,18 @@ _SENSITIVE_ACTIONS = {
     "mcp_call", "run_blender_script", "send_email", "submit_form"
 }
 
+_DESTRUCTIVE_ACTIONS = {
+    "close_window", "close_tab", "close_all_windows", "close_windows",
+    "close_app", "close_browser", "close_other_tabs",
+    "delete_file", "remove_file",
+    "install_app", "install_package", "install_update",
+    "shutdown", "power_off", "poweroff", "restart", "reboot",
+    "halt", "logoff", "log_off",
+}
+
 _DESTRUCTIVE_KEYWORDS = {
-    "delete", "remove", "erase", "format", "shutdown", "restart",
+    "delete", "remove", "erase", "format",
     "uninstall", "kill", "terminate", "rmdir", "drop", "wipe",
-    "close", "send", "install", "poweroff", "power off",
-    "reboot", "halt", "logoff", "log off",
 }
 
 _SENSITIVE_TARGET_KEYWORDS = {
@@ -169,6 +176,24 @@ class SafetyGate:
         # 1. Hard Block checks
         if params.get("is_password_field") or "password" in str(params.get("name", "")).lower():
             return RiskTier.BLOCKED
+
+        # 1b. Shortcut actions use the explicit risk level of the matched shortcut,
+        # never keyword scanning on the raw spoken text.
+        if atype == "shortcut":
+            explicit = params.get("shortcut_risk")
+            if isinstance(explicit, RiskTier):
+                return explicit
+            if isinstance(explicit, str) and explicit.upper() in RiskTier.__members__:
+                return RiskTier[explicit.upper()]
+            from ice.shortcuts import match_shortcut
+            matched = match_shortcut(str(params.get("command", "")))
+            if matched is not None:
+                return matched[1]
+            return RiskTier.REVERSIBLE
+
+        # 1c. Explicit destructive action types (close/delete/install/power-off)
+        if atype in _DESTRUCTIVE_ACTIONS:
+            return RiskTier.DESTRUCTIVE
 
         # 2. Destructive keyword check in action params/thought (skip script code inside run_blender_script)
         if atype != "run_blender_script":

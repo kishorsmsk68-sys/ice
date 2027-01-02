@@ -1,4 +1,4 @@
-"""Tests for voice shortcut gating using the REAL SafetyGate classifier (no mocks)."""
+"""Tests for explicit shortcut risk levels and action-type protection with REAL SafetyGate."""
 
 from __future__ import annotations
 
@@ -11,14 +11,8 @@ import pytest
 from ice.agent import Agent
 from ice.kernel.models import ActionOrigin, KernelAction, RiskTier
 from ice.kernel.safety import SafetyGate
-from ice.shortcuts import _SHORTCUT_MAP
+from ice.shortcuts import SHORTCUT_RISK_MAP, _SHORTCUT_MAP, match_shortcut
 from ice.ui_server import InterventionCommandQueue
-
-
-_REQUIRE_CONFIRM_TERMS = (
-    "close", "delete", "remove", "send", "install",
-    "shutdown", "power off", "poweroff", "restart", "reboot",
-)
 
 
 def _make_agent(confirm_return: bool) -> tuple[Agent, list[str]]:
@@ -40,60 +34,78 @@ def _make_agent(confirm_return: bool) -> tuple[Agent, list[str]]:
     return agent, asked
 
 
-def test_every_shortcut_closing_deleting_sending_installing_or_powering_off_requires_confirm():
-    risky_checked = 0
-    for _pat, _fn, desc in _SHORTCUT_MAP:
-        low = desc.lower()
-        if any(term in low for term in _REQUIRE_CONFIRM_TERMS):
-            risky_checked += 1
-            # Fresh REAL SafetyGate per shortcut (avoids rate limiter cooldown across rapid loop)
-            gate = SafetyGate()
-            action = KernelAction(
-                action_type="shortcut",
-                params={"command": desc},
-                thought=desc,
-                origin=ActionOrigin.USER,
-            )
-            verdict = gate.evaluate(action, transcript=desc, screen_text="")
-            assert verdict.allow is False, f"{desc!r} was allowed without confirmation"
-            assert verdict.needs_confirm is True, f"{desc!r} did not request confirmation"
-            assert verdict.risk == RiskTier.DESTRUCTIVE, f"{desc!r} had risk {verdict.risk}"
-    assert risky_checked >= 5
+def test_every_shortcut_has_explicit_risk_level():
+    descs = {desc for _, _, desc in _SHORTCUT_MAP}
+    assert set(SHORTCUT_RISK_MAP.keys()) == descs
+    for desc, risk in SHORTCUT_RISK_MAP.items():
+        assert isinstance(risk, RiskTier), f"{desc!r} missing RiskTier"
+        if desc.lower().startswith("close "):
+            assert risk == RiskTier.DESTRUCTIVE, f"{desc!r} must be DESTRUCTIVE"
 
 
-@pytest.mark.parametrize(
-    "cmd",
-    [
-        "close window",
-        "close tab",
-        "close all other tabs",
-        "close chrome",
-        "close browser",
-        "delete file",
-        "send message",
-        "install update",
-        "power off pc",
-        "shutdown computer",
-    ],
-)
-def test_real_gate_blocks_when_denied_and_allows_when_confirmed(cmd):
+@pytest.mark.parametrize("cmd", ["keep all tabs except youtube", "keep other tabs"])
+def test_close_other_tabs_aliases_require_confirm_via_matched_shortcut(cmd):
+    matched = match_shortcut(cmd)
+    assert matched is not None
+    desc, risk = matched
+    assert desc == "Close all other tabs"
+    assert risk == RiskTier.DESTRUCTIVE
+
     agent_deny, asked_deny = _make_agent(confirm_return=False)
     with patch("ice.kernel.safety.get_safety_gate", return_value=SafetyGate()), \
          patch("ice.agent.say"):
-        assert agent_deny._gate_action(cmd, "shortcut", {"command": cmd}) is False
+        assert agent_deny._gate_action(cmd, "shortcut", {"command": cmd, "shortcut_name": desc, "shortcut_risk": risk.name}) is False
     assert len(asked_deny) == 1
 
     agent_ok, asked_ok = _make_agent(confirm_return=True)
     with patch("ice.kernel.safety.get_safety_gate", return_value=SafetyGate()), \
          patch("ice.agent.say"):
-        assert agent_ok._gate_action(cmd, "shortcut", {"command": cmd}) is True
+        assert agent_ok._gate_action(cmd, "shortcut", {"command": cmd, "shortcut_name": desc, "shortcut_risk": risk.name}) is True
     assert len(asked_ok) == 1
 
 
-@pytest.mark.parametrize("cmd", ["open youtube", "minimize", "maximize", "copy", "refresh", "zoom in"])
-def test_safe_shortcuts_do_not_prompt_confirmation(cmd):
+@pytest.mark.parametrize(
+    "cmd,action_type,params",
+    [
+        ("how do i install python", "search_web", {"query": "how do i install python"}),
+        ("shops close to me", "search_web", {"query": "shops close to me"}),
+        ("open Send Anywhere", "open_app", {"app": "Send Anywhere"}),
+        ("how do i install python", "shortcut", {"command": "how do i install python"}),
+        ("shops close to me", "shortcut", {"command": "shops close to me"}),
+        ("open Send Anywhere", "shortcut", {"command": "open Send Anywhere"}),
+    ],
+)
+def test_harmless_phrases_with_install_close_send_do_not_confirm(cmd, action_type, params):
     agent, asked = _make_agent(confirm_return=False)
     with patch("ice.kernel.safety.get_safety_gate", return_value=SafetyGate()), \
          patch("ice.agent.say"):
-        assert agent._gate_action(cmd, "shortcut", {"command": cmd}) is True
+        assert agent._gate_action(cmd, action_type, params) is True
     assert asked == []
+
+
+@pytest.mark.parametrize(
+    "action_type",
+    [
+        "close_window", "close_tab", "close_all_windows", "close_browser",
+        "delete_file", "install_app", "install_package",
+        "shutdown", "power_off", "restart", "reboot",
+    ],
+)
+def test_real_destructive_action_types_always_require_confirm(action_type):
+    gate = SafetyGate()
+    act = KernelAction(action_type=action_type, params={}, origin=ActionOrigin.USER)
+    verdict = gate.evaluate(act, transcript="", screen_text="")
+    assert verdict.allow is False
+    assert verdict.needs_confirm is True
+    assert verdict.risk == RiskTier.DESTRUCTIVE
+
+
+def test_real_send_actions_require_local_confirmation_without_gemini():
+    for send_type in ("whatsapp_send_message", "whatsapp_send_media", "send_email", "send_file"):
+        agent_deny, asked_deny = _make_agent(confirm_return=False)
+        with patch("ice.kernel.safety.get_safety_gate", return_value=SafetyGate()), \
+             patch("httpx.post") as mock_post, \
+             patch("ice.agent.say"):
+            assert agent_deny._gate_action("send it", send_type, {"contact": "Alice", "message": "hi"}) is False
+        assert mock_post.called is False
+        assert len(asked_deny) == 1
