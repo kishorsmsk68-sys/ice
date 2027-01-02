@@ -152,16 +152,55 @@ def try_studio_pipeline(agent: Any, command: str) -> bool:
         return False
 
     slug = re.sub(r"[^a-z0-9]+", "_", route.blueprint.theme.lower()).strip("_") or "studio_scene"
-    out_root = Path(os.environ.get("ICE_STUDIO_OUT_DIR", r"D:\ice\outputs\studio")) / slug
+    out_root = (Path(os.environ.get("ICE_STUDIO_OUT_DIR", r"D:\ice\outputs\studio")) / slug).resolve()
     manifest = AssetManifest(scene_id=slug, blueprint=route.blueprint, assets=[])
 
     if route.primary_tool == "godot":
-        out = export_godot_project(manifest, out_root / "godot")
+        target_dir = (out_root / "godot").resolve()
+        planned_files = [
+            target_dir / "project.godot",
+            target_dir / "main.tscn",
+            target_dir / "manifest.json",
+        ]
+    elif route.primary_tool == "sculta":
+        target_dir = None
+        planned_files = []
+    else:
+        target_dir = out_root
+        planned_files = [
+            target_dir / "manifest.json",
+            target_dir / "index.html",
+        ]
+
+    if target_dir is not None:
+        existing_paths = [str(p) for p in planned_files if p.exists()]
+        if existing_paths:
+            allowed, blocked_msg = _gate_router_action(
+                agent,
+                command,
+                "overwrite_file",
+                {"paths": existing_paths},
+                confirm_prompt=f"Overwrite existing file(s): {', '.join(existing_paths)}?",
+            )
+        else:
+            allowed, blocked_msg = _gate_router_action(
+                agent,
+                command,
+                "create_file",
+                {"paths": [str(p) for p in planned_files]},
+            )
+        if not allowed:
+            logger.warning(f"[StudioPipeline] {blocked_msg}")
+            _emit_and_speak(agent, blocked_msg)
+            return True
+
+    if route.primary_tool == "godot":
+        out = export_godot_project(manifest, target_dir)
         msg = f"ICE Studio (Godot) created playable project at {out['project']}"
     elif route.primary_tool == "sculta":
         msg = f"ICE Studio routed CAD request to Sculta ({route.reason})."
     else:
-        out = write_studio_bundle(manifest, out_root)
+        out = write_studio_bundle(manifest, target_dir)
         msg = f"ICE Studio (Three.js) created interactive scene at {out['html']}"
 
     # Keep world_state informed when running inside a live Agent instance
