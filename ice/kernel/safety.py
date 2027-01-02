@@ -78,6 +78,12 @@ _CLICK_ACTIONS = frozenset({
     "click_by_role", "click_by_text", "click_by_selector", "click_control",
 })
 
+_CLOSE_WINDOW_BUTTON_RE = re.compile(
+    r"^\s*close(?:\s+(?:this\s+|the\s+)?(?:window|tab|app|application|browser|dialog|popup|document|file))?\s*$"
+    r"|\bclose\s+without\s+saving\b",
+    re.IGNORECASE,
+)
+
 _DESTRUCTIVE_BUTTON_RE = re.compile(
     r"\b(?:shut\s*down|restart|power\s*off|close\s+without\s+saving|"
     r"send|pay|buy|purchase|order|transfer|discard|"
@@ -269,7 +275,10 @@ class SafetyGate:
             ).strip()
             if not btn_label and atype == "click_by_selector":
                 btn_label = str(params.get("selector", "")).strip()
-            if btn_label and _DESTRUCTIVE_BUTTON_RE.search(btn_label):
+            if btn_label and (
+                _DESTRUCTIVE_BUTTON_RE.search(btn_label)
+                or _CLOSE_WINDOW_BUTTON_RE.search(btn_label)
+            ):
                 return RiskTier.DESTRUCTIVE
 
         # 2. Destructive keyword check in action params/thought (skip script code inside run_blender_script)

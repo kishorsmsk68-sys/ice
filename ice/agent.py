@@ -97,6 +97,7 @@ class Agent:
         self._voice_manual_until = 0.0
         self._task_active = False
         self._awaiting_confirmation = False
+        self._active_confirm: dict | None = None
         self._cancel_plan = False
         self._stop_requested = threading.Event()
         # A short-lived clarification turn.  The next user message supplies
@@ -123,11 +124,13 @@ class Agent:
         self._start_voice_listener()
         self._start_gesture_listener()
         from ice.safety import set_approval_handler
-        set_approval_handler(self._floating_ui.request_approval)
+        set_approval_handler(
+            lambda action, _params, reason: self._confirm_action(action, reason)
+        )
         from ice.mcp.runtime import configure_mcp_runtime
         configure_mcp_runtime(
-            approval_handler=lambda server, tool, arguments, reason: self._floating_ui.request_approval(
-                f"mcp:{server}.{tool}", arguments, reason
+            approval_handler=lambda server, tool, _arguments, reason: self._confirm_action(
+                f"mcp:{server}.{tool}", reason
             )
         )
 
@@ -483,6 +486,32 @@ class Agent:
         answer = " ".join(str(command or "").lower().split()).strip(" .!?;:")
         return answer in cls._CONFIRM_YES or answer in cls._CONFIRM_NO
 
+    def _resolve_confirmation_reply(self, command: str) -> bool:
+        """Resolve an open confirmation from a fresh voice/text reply and consume it.
+
+        Returns True when a confirmation was open and the reply was consumed
+        (so it will NEVER be queued or executed later as a command).
+        Silence, unclear speech, or timeout always resolves to False (deny).
+        """
+        active = getattr(self, "_active_confirm", None)
+        if active is None:
+            return False
+        answer = " ".join(str(command or "").lower().split()).strip(" .!?;:")
+        if answer in self._CONFIRM_YES:
+            value = True
+        elif answer in self._CONFIRM_NO:
+            value = False
+        else:
+            # Unclear speech while a confirmation is open means NO, and is consumed.
+            logger.info(f"[Confirm] Unclear reply '{command}' treated as NO and consumed.")
+            value = False
+        with active["lock"]:
+            if not active["done"].is_set():
+                active["decision"]["value"] = value
+                active["done"].set()
+                logger.info(f"[Confirm] Resolved '{active['action_key']}' via reply '{answer}' -> {value}")
+        return True
+
     def _should_drop_busy_speech(self, command: str) -> bool:
         """While a command is running, drop speech except stop/cancel or active confirmation replies."""
         if not getattr(self, "_task_active", False):
@@ -512,6 +541,14 @@ class Agent:
         command = self._strip_wake_word(command)
 
         if not command:
+            return
+
+        if getattr(self, "_active_confirm", None) is not None:
+            if command in {"stop", "cancel", "abort"}:
+                self._resolve_confirmation_reply("no")
+                self._handle_intervention_command(command)
+            else:
+                self._resolve_confirmation_reply(command)
             return
 
         if self._handle_intervention_command(command):
@@ -624,6 +661,14 @@ class Agent:
                 command = self._strip_wake_word(command)
 
                 if not command:
+                    continue
+
+                if getattr(self, "_active_confirm", None) is not None:
+                    if command in {"stop", "cancel", "abort"}:
+                        self._resolve_confirmation_reply("no")
+                        self._handle_intervention_command(command)
+                    else:
+                        self._resolve_confirmation_reply(command)
                     continue
 
                 if self._handle_intervention_command(command):
@@ -1973,13 +2018,14 @@ class Agent:
 
         return None
 
-    def _confirm_action(self, action_key: str, question: str) -> bool:
-        """Synchronously ask the user for YES/NO confirmation of a destructive action.
+    def _confirm_action(self, action_key: str, question: str, *, timeout: float = 60.0) -> bool:
+        """Single shared approval path for popup clicks AND spoken/typed YES/NO replies.
 
-        Uses the floating UI approval mechanism when available; falls back to
-        a command-queue round-trip mechanism so it works in both voice and text modes.
-
-        Returns True if the user confirms, False if they decline or timeout.
+        - Drains pre-existing command_queue items before asking so stale replies are never accepted.
+        - When FloatingUI popup is ready, shows the approval card and simultaneously accepts a
+          fresh spoken reply (Deepgram or Whisper) or typed reply via the same shared Event.
+        - First responder wins atomically; used replies are consumed and never run later.
+        - Silence, unclear speech, abort, stop, or timeout always returns False (deny).
         """
         import queue as _queue_mod
         deferred: list = []
@@ -1990,41 +2036,59 @@ class Agent:
             except _queue_mod.Empty:
                 break
 
+        done = threading.Event()
+        decision = {"value": False}
+        lock = threading.Lock()
+        self._active_confirm = {
+            "action_key": action_key,
+            "question": question,
+            "done": done,
+            "decision": decision,
+            "lock": lock,
+            "asked_at": time.monotonic(),
+        }
         self._awaiting_confirmation = True
         try:
-            # Fast-path: use floating UI approval popup (synchronous wait)
-            try:
-                if hasattr(self, "_floating_ui") and self._floating_ui is not None:
-                    granted = self._floating_ui.request_approval(action_key, {}, question)
-                    return bool(granted)
-            except Exception:
-                pass
-
-            # Fallback: speak the question and wait for a fresh YES/NO command
             say(question)
             self._ui.emit("chat", question)
             logger.info("[Agent] Awaiting destructive-action confirmation for: %s", action_key)
 
-            deadline = time.monotonic() + 60.0
-            while time.monotonic() < deadline and not self._abort.is_set():
+            fui = getattr(self, "_floating_ui", None)
+            fui_ready = getattr(fui, "_ready", None)
+            if (
+                fui is not None
+                and hasattr(fui, "emit")
+                and isinstance(fui_ready, threading.Event)
+                and fui_ready.is_set()
+            ):
+                fui.emit("approval", {
+                    "action": action_key,
+                    "params": {},
+                    "reason": question,
+                    "timeout": float(timeout),
+                    "done": done,
+                    "decision": decision,
+                    "lock": lock,
+                })
+
+            stop_ev = getattr(self, "_stop_requested", None)
+            deadline = time.monotonic() + float(timeout)
+            while not done.is_set() and time.monotonic() < deadline:
+                if self._abort.is_set() or (stop_ev is not None and stop_ev.is_set()):
+                    break
                 try:
-                    cmd = self._ui.command_queue.get(timeout=1.0)
+                    cmd = self._ui.command_queue.get(timeout=0.05)
                 except _queue_mod.Empty:
                     continue
-                answer = " ".join(str(cmd or "").lower().split()).strip(" .!?;")
-                if answer in self._CONFIRM_YES:
-                    return True
-                if answer in self._CONFIRM_NO:
-                    return False
-                # Unrelated command: put it back for normal processing and treat as NO
-                try:
-                    self._ui.command_queue.put_nowait(cmd)
-                except Exception:
-                    pass
-                return False
+                self._resolve_confirmation_reply(str(cmd))
 
-            return False  # Timeout → safe default: do NOT proceed
+            with lock:
+                if not done.is_set():
+                    decision["value"] = False
+                    done.set()
+                return bool(decision["value"])
         finally:
+            self._active_confirm = None
             self._awaiting_confirmation = False
             if deferred:
                 newer: list = []

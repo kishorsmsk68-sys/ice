@@ -845,19 +845,38 @@ if _PYSIDE_OK:
             remaining_ms = int(timeout_s * 1000)
             total_ms = remaining_ms
 
-            def decide(v: bool):
+            card_closed = False
+
+            def _close_card():
+                nonlocal card_closed
+                if card_closed:
+                    return
+                card_closed = True
                 if timer.isActive():
                     timer.stop()
-                payload["decision"]["value"] = v
-                payload["done"].set()
                 card.animate_out(on_done=lambda: (
                     self._cards.remove(card) if card in self._cards else None,
                     card.deleteLater(),
                     self._slide_out()  # immediately hide after decision
                 ))
 
+            def decide(v: bool):
+                lock = payload.get("lock")
+                if lock is not None:
+                    with lock:
+                        if not payload["done"].is_set():
+                            payload["decision"]["value"] = v
+                            payload["done"].set()
+                elif not payload["done"].is_set():
+                    payload["decision"]["value"] = v
+                    payload["done"].set()
+                _close_card()
+
             def _on_tick():
                 nonlocal remaining_ms
+                if payload["done"].is_set():
+                    _close_card()
+                    return
                 remaining_ms -= 100
                 if remaining_ms <= 0:
                     timer.stop()
@@ -1368,19 +1387,28 @@ if _PYSIDE_OK:
             reason: str,
             timeout: float = 60.0,
             timeout_s: float | None = None,
+            *,
+            done: threading.Event | None = None,
+            decision: dict | None = None,
+            lock: threading.Lock | None = None,
         ) -> bool:
             if not self._ready.wait(timeout=1.0):
                 logger.error(f"[FloatingUI] Approval UI unavailable; denying: {action}")
                 return False
             effective_timeout = float(timeout_s if timeout_s is not None else timeout)
-            done     = threading.Event()
-            decision = {"value": False}
+            done = done if done is not None else threading.Event()
+            decision = decision if decision is not None else {"value": False}
+            lock = lock if lock is not None else threading.Lock()
             self.emit("approval", {
                 "action": action, "params": params, "reason": reason,
                 "timeout": effective_timeout,
-                "done": done, "decision": decision,
+                "done": done, "decision": decision, "lock": lock,
             })
             if not done.wait(timeout=effective_timeout + 2.0):
+                with lock:
+                    if not done.is_set():
+                        decision["value"] = False
+                        done.set()
                 logger.warning(f"[FloatingUI] Approval timed out; denying: {action}")
                 return False
             return bool(decision["value"])
