@@ -544,9 +544,10 @@ class Agent:
             return
 
         if getattr(self, "_active_confirm", None) is not None:
-            if command in {"stop", "cancel", "abort"}:
+            normalized = command.strip(" .!?;:")
+            if normalized in {"stop", "cancel", "abort"} or self._is_intervention_command(normalized):
                 self._resolve_confirmation_reply("no")
-                self._handle_intervention_command(command)
+                self._handle_intervention_command(normalized)
             else:
                 self._resolve_confirmation_reply(command)
             return
@@ -664,9 +665,10 @@ class Agent:
                     continue
 
                 if getattr(self, "_active_confirm", None) is not None:
-                    if command in {"stop", "cancel", "abort"}:
+                    normalized = command.strip(" .!?;:")
+                    if normalized in {"stop", "cancel", "abort"} or self._is_intervention_command(normalized):
                         self._resolve_confirmation_reply("no")
-                        self._handle_intervention_command(command)
+                        self._handle_intervention_command(normalized)
                     else:
                         self._resolve_confirmation_reply(command)
                     continue
