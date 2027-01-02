@@ -44,9 +44,9 @@ _SENSITIVE_ACTIONS = {
 _DESTRUCTIVE_ACTIONS = {
     "close_window", "close_tab", "close_all_windows", "close_windows",
     "close_app", "close_browser", "close_other_tabs",
-    "delete_file", "remove_file",
+    "delete_file", "remove_file", "move_file", "rename_file", "overwrite_file",
     "install_app", "install_package", "install_update",
-    "network_handoff",
+    "network_handoff", "cloud_upload",
     "shutdown", "power_off", "poweroff", "restart", "reboot",
     "halt", "logoff", "log_off",
 }

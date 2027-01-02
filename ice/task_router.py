@@ -14,6 +14,58 @@ from typing import Any, Optional
 from loguru import logger
 
 
+def _gate_router_action(
+    agent: Any,
+    command: str,
+    action_type: str,
+    params: Optional[dict[str, Any]] = None,
+    *,
+    confirm_prompt: Optional[str] = None,
+) -> tuple[bool, str]:
+    """Gate a pre-kernel task_router action through Agent._gate_action or authorize_action."""
+    gate_fn = getattr(agent, "_gate_action", None)
+    if callable(gate_fn):
+        allowed = bool(
+            gate_fn(
+                command,
+                action_type,
+                params,
+                announce=False,
+                confirm_prompt=confirm_prompt,
+            )
+        )
+        msg = "" if allowed else (getattr(agent, "_last_gate_message", "") or "Action cancelled or blocked.")
+        return allowed, msg
+
+    try:
+        from ice.kernel.models import ActionOrigin, KernelAction
+        from ice.kernel.safety import authorize_action
+
+        action = KernelAction(
+            action_type=action_type,
+            params=dict(params or {}),
+            thought=command,
+            origin=ActionOrigin.USER,
+        )
+        confirm_fn = getattr(agent, "_confirm_action", None)
+        confirm_cb = None
+        if callable(confirm_fn):
+            def confirm_cb(atype: str, _p: dict, reason: str) -> bool:
+                return bool(confirm_fn(atype, confirm_prompt or reason))
+
+        allowed, verdict = authorize_action(
+            command,
+            action,
+            confirm_cb=confirm_cb,
+        )
+        if not allowed:
+            return False, f"Action cancelled or blocked: {verdict.reason}"
+        return True, ""
+    except Exception as exc:
+        logger.error(f"[TaskRouter] Safety gate error for '{action_type}': {exc}. Failing closed.")
+        return False, "I could not verify that action safely, so I stopped it."
+
+
 def try_cloud_offload(agent: Any, command: str) -> bool:
     """Optionally offload eligible goals to ICE Cloud 2.0 when enabled via env."""
     if os.environ.get("ICE_CLOUD_OFFLOAD_ENABLED", "").strip().lower() not in ("1", "true", "yes"):
@@ -33,6 +85,22 @@ def try_cloud_offload(agent: Any, command: str) -> bool:
         return False
     if "*" not in allowed_brains and "all" not in allowed_brains and brain_id not in allowed_brains:
         return False
+
+    preview = str(command or "")[:200]
+    allowed, blocked_msg = _gate_router_action(
+        agent,
+        command,
+        "cloud_upload",
+        {"recipient": f"ICE Cloud ({brain_id})", "message": preview},
+        confirm_prompt=(
+            f"Upload this goal to ICE Cloud ({brain_id})? "
+            f"Payload: '{preview}'."
+        ),
+    )
+    if not allowed:
+        logger.warning(f"[CloudBridge] {blocked_msg}")
+        _emit_and_speak(agent, blocked_msg)
+        return True
 
     submitted = bridge.maybe_offload(command, auto_submit=True)
     if not submitted or not submitted.get("job"):

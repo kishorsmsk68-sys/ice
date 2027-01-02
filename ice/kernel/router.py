@@ -41,6 +41,7 @@ _LOCAL_ONLY_SEND_ACTIONS = frozenset({
     "send_media",
     "submit_form",
     "network_handoff",
+    "cloud_upload",
 })
 
 _LOCAL_ONLY_MCP_TOOLS = frozenset({
