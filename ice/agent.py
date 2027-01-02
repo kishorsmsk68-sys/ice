@@ -2791,6 +2791,14 @@ class Agent:
                 self._sm.transition(State.EXECUTING)
                 self._ui.emit("state", "EXECUTING")
             self._monitor.arm(self.vision_agent.grab_raw("mcp_baseline"))
+            if not self._gate_action(command, decision.action, decision.params):
+                self._monitor.disarm()
+                node.state = TaskState.FAILED
+                self._cancel_plan = True
+                if not node.is_background:
+                    self._sm.transition(State.IDLE)
+                    self._ui.emit("state", "IDLE")
+                return
             act_success = self.executor_agent.execute(decision, self.world_state)
             self._monitor.disarm()
 
@@ -2811,6 +2819,14 @@ class Agent:
                 self._sm.transition(State.EXECUTING)
                 self._ui.emit("state", "EXECUTING")
             self._monitor.arm(self.vision_agent.grab_raw("exec_baseline"))
+            if not self._gate_action(command, decision.action, decision.params):
+                self._monitor.disarm()
+                node.state = TaskState.FAILED
+                self._cancel_plan = True
+                if not node.is_background:
+                    self._sm.transition(State.IDLE)
+                    self._ui.emit("state", "IDLE")
+                return
             act_success = self.executor_agent.execute(decision, self.world_state)
             self._monitor.disarm()
 
@@ -2878,6 +2894,14 @@ class Agent:
                 self._ui.emit("state", "EXECUTING")
             
             self._monitor.arm(self.vision_agent.grab_raw("exec_baseline"))
+            if not self._gate_action(command, decision.action, decision.params):
+                self._monitor.disarm()
+                node.state = TaskState.FAILED
+                self._cancel_plan = True
+                if not node.is_background:
+                    self._sm.transition(State.IDLE)
+                    self._ui.emit("state", "IDLE")
+                return
             act_success = self.executor_agent.execute(decision, self.world_state)
             self._monitor.disarm()
 

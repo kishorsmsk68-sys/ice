@@ -148,3 +148,155 @@ def test_host_agent_switch_to_app_and_app_agent_gate_error_fail_closed(monkeypat
     res = app.execute_sub_goal(sg, CrossAppState(), execute_fn=called)
     assert res.status == AppAgentStatus.FAILED
     assert called.called is False
+
+
+def test_execute_node_mcp_branch_approve_deny_error(monkeypatch):
+    mcp_decision = {
+        "action": "mcp_call",
+        "params": {"server": "google_workspace", "tool": "gmail.send_email", "arguments": {"to": "a@b.com", "body": "hi"}},
+        "thought": "send email",
+    }
+
+    # Deny -> stops whole plan, executor NOT called
+    agent, asked = _make_legacy_agent(monkeypatch, confirm_return=False)
+    agent._try_mcp_fast_path = lambda sub, cmd: mcp_decision
+    agent.executor_agent = MagicMock()
+    node = TaskNode(id="m1", action="send email")
+    with patch("ice.agent.get_active_window", return_value=None), patch("ice.agent.say"):
+        agent._execute_node(node, "send email to a@b.com")
+    assert node.state == TaskState.FAILED
+    assert agent._cancel_plan is True
+    assert len(asked) == 1 and asked[0][0] == "mcp_call"
+    assert agent.executor_agent.execute.called is False
+
+    # Approve -> executor called once
+    agent, asked = _make_legacy_agent(monkeypatch, confirm_return=True)
+    agent._try_mcp_fast_path = lambda sub, cmd: mcp_decision
+    agent.executor_agent = MagicMock()
+    agent.executor_agent.execute.return_value = True
+    agent.verifier_agent.verify.return_value = MagicMock(success=True, critic_approved=True, reason="ok")
+    node = TaskNode(id="m2", action="send email")
+    with patch("ice.agent.get_active_window", return_value=None), patch("ice.agent.time.sleep"), patch("ice.agent.say"):
+        agent._execute_node(node, "send email to a@b.com")
+    assert node.state == TaskState.COMPLETED
+    assert len(asked) == 1 and asked[0][0] == "mcp_call"
+    assert agent.executor_agent.execute.call_count == 1
+
+    # Gate error -> fails closed, stops whole plan
+    agent, asked = _make_legacy_agent(monkeypatch, confirm_return=True)
+    agent._try_mcp_fast_path = lambda sub, cmd: mcp_decision
+    agent.executor_agent = MagicMock()
+    monkeypatch.setattr(safety_mod, "authorize_action", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("boom")))
+    node = TaskNode(id="m3", action="send email")
+    with patch("ice.agent.get_active_window", return_value=None), patch("ice.agent.say"):
+        agent._execute_node(node, "send email to a@b.com")
+    assert node.state == TaskState.FAILED
+    assert agent._cancel_plan is True
+    assert asked == []
+    assert agent.executor_agent.execute.called is False
+
+
+def test_execute_node_specialist_branch_approve_deny_error(monkeypatch):
+    from types import SimpleNamespace
+    spec = SimpleNamespace(
+        action="whatsapp_send_message",
+        params={"contact": "Alice", "message": "hello"},
+        thought="send whatsapp",
+    )
+
+    # Deny
+    agent, asked = _make_legacy_agent(monkeypatch, confirm_return=False)
+    agent.executor_agent = MagicMock()
+    node = TaskNode(id="s1", action="message alice")
+    with patch("ice.app_skills.specialist_action", return_value=spec), \
+         patch("ice.agent.get_active_window", return_value=None), \
+         patch("ice.agent.say"):
+        agent._execute_node(node, "send hello to alice on whatsapp")
+    assert node.state == TaskState.FAILED
+    assert agent._cancel_plan is True
+    assert len(asked) == 1 and asked[0][0] == "whatsapp_send_message"
+    assert agent.executor_agent.execute.called is False
+
+    # Approve
+    agent, asked = _make_legacy_agent(monkeypatch, confirm_return=True)
+    agent.executor_agent = MagicMock()
+    agent.executor_agent.execute.return_value = True
+    agent.verifier_agent.verify.return_value = MagicMock(success=True, critic_approved=True, reason="ok")
+    node = TaskNode(id="s2", action="message alice")
+    with patch("ice.app_skills.specialist_action", return_value=spec), \
+         patch("ice.agent.get_active_window", return_value=None), \
+         patch("ice.agent.time.sleep"), \
+         patch("ice.agent.say"):
+        agent._execute_node(node, "send hello to alice on whatsapp")
+    assert node.state == TaskState.COMPLETED
+    assert len(asked) == 1
+    assert agent.executor_agent.execute.call_count == 1
+
+    # Error
+    agent, asked = _make_legacy_agent(monkeypatch, confirm_return=True)
+    agent.executor_agent = MagicMock()
+    monkeypatch.setattr(safety_mod, "authorize_action", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("boom")))
+    node = TaskNode(id="s3", action="message alice")
+    with patch("ice.app_skills.specialist_action", return_value=spec), \
+         patch("ice.agent.get_active_window", return_value=None), \
+         patch("ice.agent.say"):
+        agent._execute_node(node, "send hello to alice on whatsapp")
+    assert node.state == TaskState.FAILED
+    assert agent._cancel_plan is True
+    assert asked == []
+    assert agent.executor_agent.execute.called is False
+
+
+def test_execute_node_llm_vision_branch_approve_deny_error(monkeypatch):
+    from ice.agents.reasoning_agent import ActionDecision
+    llm_decision = ActionDecision(
+        action="click",
+        params={"name": "Submit"},
+        thought="click submit button",
+        confidence=0.9,
+        tier_used=2,
+    )
+
+    # Deny -> real SafetyGate rates click Submit as DESTRUCTIVE, stops whole plan
+    agent, asked = _make_legacy_agent(monkeypatch, confirm_return=False)
+    agent.vision_agent.perceive.return_value = (None, None)
+    agent.reasoning_agent = MagicMock()
+    agent.reasoning_agent.decide.return_value = llm_decision
+    agent.executor_agent = MagicMock()
+    node = TaskNode(id="l1", action="finish form")
+    with patch("ice.agent.get_active_window", return_value=None), patch("ice.agent.say"):
+        agent._execute_node(node, "finish form")
+    assert node.state == TaskState.FAILED
+    assert agent._cancel_plan is True
+    assert len(asked) == 1 and "Submit" in asked[0][1]
+    assert agent.executor_agent.execute.called is False
+
+    # Approve
+    agent, asked = _make_legacy_agent(monkeypatch, confirm_return=True)
+    agent.vision_agent.perceive.return_value = (None, None)
+    agent.reasoning_agent = MagicMock()
+    agent.reasoning_agent.decide.return_value = llm_decision
+    agent.executor_agent = MagicMock()
+    agent.executor_agent.execute.return_value = True
+    agent.verifier_agent.verify.return_value = MagicMock(success=True, critic_approved=True, reason="ok")
+    node = TaskNode(id="l2", action="finish form")
+    with patch("ice.agent.get_active_window", return_value=None), patch("ice.agent.time.sleep"), patch("ice.agent.say"):
+        agent._execute_node(node, "finish form")
+    assert node.state == TaskState.COMPLETED
+    assert len(asked) == 1 and "Submit" in asked[0][1]
+    assert agent.executor_agent.execute.call_count == 1
+
+    # Error
+    agent, asked = _make_legacy_agent(monkeypatch, confirm_return=True)
+    agent.vision_agent.perceive.return_value = (None, None)
+    agent.reasoning_agent = MagicMock()
+    agent.reasoning_agent.decide.return_value = llm_decision
+    agent.executor_agent = MagicMock()
+    monkeypatch.setattr(safety_mod, "authorize_action", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("boom")))
+    node = TaskNode(id="l3", action="finish form")
+    with patch("ice.agent.get_active_window", return_value=None), patch("ice.agent.say"):
+        agent._execute_node(node, "finish form")
+    assert node.state == TaskState.FAILED
+    assert agent._cancel_plan is True
+    assert asked == []
+    assert agent.executor_agent.execute.called is False
