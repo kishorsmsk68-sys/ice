@@ -706,12 +706,25 @@ class Agent:
                     self._ui.emit("state", "IDLE")
                     continue
 
-                # Network handoff
+                # Network handoff (fail closed if shared secret missing or gate denies/errors)
                 if "switch to" in command.lower() or "transfer to" in command.lower():
-                    target = command.lower().split("to")[-1].strip().strip(".")
+                    target = re.split(r"\bto\b", command.lower(), maxsplit=1)[-1].strip().strip(".")
                     if self._node:
+                        if not getattr(self._node, "shared_secret", ""):
+                            msg = "Cannot transfer control: coordinator shared secret is not configured."
+                            logger.warning(f"[Agent] {msg}")
+                            self._ui.emit("chat", msg)
+                            say(msg)
+                            continue
+                        task_stack = list(self._runner._queue)
+                        if not self._gate_action(
+                            command,
+                            "network_handoff",
+                            {"target_id": target, "task_count": len(task_stack)},
+                        ):
+                            continue
                         say(f"Transferring control to {target}.")
-                        self._node.request_handoff(target, list(self._runner._queue))
+                        self._node.request_handoff(target, task_stack)
                         self._runner.clear()
                         continue
 

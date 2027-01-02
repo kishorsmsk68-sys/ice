@@ -40,6 +40,7 @@ _LOCAL_ONLY_SEND_ACTIONS = frozenset({
     "send_file",
     "send_media",
     "submit_form",
+    "network_handoff",
 })
 
 _LOCAL_ONLY_MCP_TOOLS = frozenset({
@@ -108,6 +109,7 @@ def format_local_send_confirmation(action: KernelAction) -> str:
     recipient = (
         params.get("contact")
         or params.get("recipient")
+        or params.get("target_id")
         or params.get("to")
         or args.get("to")
         or args.get("recipient")
@@ -121,6 +123,7 @@ def format_local_send_confirmation(action: KernelAction) -> str:
         or params.get("file_path")
         or args.get("body")
         or args.get("text")
+        or (f"{params['task_count']} queued task(s)" if "task_count" in params else None)
         or "(no preview)"
     )
     return (

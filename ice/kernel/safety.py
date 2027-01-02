@@ -46,6 +46,7 @@ _DESTRUCTIVE_ACTIONS = {
     "close_app", "close_browser", "close_other_tabs",
     "delete_file", "remove_file",
     "install_app", "install_package", "install_update",
+    "network_handoff",
     "shutdown", "power_off", "poweroff", "restart", "reboot",
     "halt", "logoff", "log_off",
 }
