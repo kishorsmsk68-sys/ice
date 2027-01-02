@@ -43,7 +43,9 @@ _SENSITIVE_ACTIONS = {
 
 _DESTRUCTIVE_KEYWORDS = {
     "delete", "remove", "erase", "format", "shutdown", "restart",
-    "uninstall", "kill", "terminate", "rmdir", "drop", "wipe"
+    "uninstall", "kill", "terminate", "rmdir", "drop", "wipe",
+    "close", "send", "install", "poweroff", "power off",
+    "reboot", "halt", "logoff", "log off",
 }
 
 _SENSITIVE_TARGET_KEYWORDS = {
