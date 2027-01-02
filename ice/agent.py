@@ -351,6 +351,21 @@ class Agent:
             self._task_active = False
         return True
 
+    @staticmethod
+    def _strip_wake_word(command: str) -> str:
+        """Strip a leading wake word alias (longest first, whole words only)."""
+        _base = cfg.voice.wake_word.lower().replace(" ", "")
+        _wake_aliases = {_base}
+        if _base == "jarvis":
+            _wake_aliases.update({"javis", "jarvisai", "jarvi", "jarvas"})
+        elif _base == "hey_jarvis":
+            _wake_aliases.update({"hey jarvis", "heyjarvis"})
+        for wake_alias in sorted(_wake_aliases, key=len, reverse=True):
+            m = re.match(rf"^{re.escape(wake_alias)}(?:$|[\s,.!?;:]+)", command)
+            if m:
+                return command[m.end():].strip().lstrip(",.!?;: ")
+        return command
+
     def _on_deepgram_utterance(self, transcript: str) -> None:
         """
         Called by the Deepgram streamer with a final transcript.
@@ -364,15 +379,8 @@ class Agent:
 
         command = " ".join(command.split())
 
-        # Strip wake word from transcript if present
-        _base = cfg.voice.wake_word.lower().replace(" ", "")
-        _wake_aliases = {_base}
-        if _base == "jarvis":
-            _wake_aliases.update({"javis", "jarvisai", "jarvi", "jarvas"})
-        for wake_alias in _wake_aliases:
-            if command.startswith(wake_alias):
-                command = command[len(wake_alias):].strip().lstrip(",.!?;: ")
-                break
+        # Strip wake word from transcript if present (longest alias first, whole words only)
+        command = self._strip_wake_word(command)
 
         if not command:
             return
@@ -480,20 +488,8 @@ class Agent:
                     continue
                 command = " ".join(command.split())
                 
-                # Strip wake word if it got caught in the transcript.
-                # Aliases are derived from config so they stay in sync with VOICE_WAKE_WORD.
-                _base = cfg.voice.wake_word.lower().replace(" ", "")
-                _wake_aliases = {_base}
-                # Add common phonetic mis-transcriptions of the configured word
-                if _base == "jarvis":
-                    _wake_aliases.update({"javis", "jarvisai", "jarvi", "jarvas"})
-                elif _base == "hey_jarvis":
-                    _wake_aliases.update({"hey jarvis", "heyjarvis"})
-                for wake_alias in _wake_aliases:
-                    if command.startswith(wake_alias):
-                        command = command[len(wake_alias):].strip()
-                        command = command.lstrip(",.!?;: ")
-                        break
+                # Strip wake word if it got caught in the transcript (longest alias first, whole words only).
+                command = self._strip_wake_word(command)
 
                 if not command:
                     continue
