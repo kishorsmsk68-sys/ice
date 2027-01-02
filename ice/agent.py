@@ -1393,19 +1393,32 @@ class Agent:
         _is_multi_app = any(sig in command.lower() for sig in _multi_app_signals)
         
         if not _is_multi_app and not self._shortcut_requires_postcondition(command):
-            self._monitor.arm(self.vision_agent.grab_raw("pre_shortcut"))
-            if try_shortcut(command):
-                logger.info(f"[Agent] ⚡ Shortcut executed.")
-                self._sm.transition(State.IDLE)
-                self._ui.emit("state", "IDLE")
-                self._ui.emit("done", True)
-                result_msg = f"✓ Done: {command}"
-                say(result_msg)
-                threading.Timer(3.0, self._monitor.disarm).start()
-                self._floating_ui.restore_after_task(result_msg)
-                self._task_active = False
-                return True
-            self._monitor.disarm()
+            from ice.shortcuts import match_shortcut
+            matched_sc = match_shortcut(command)
+            if matched_sc is not None:
+                if not self._gate_action(
+                    command,
+                    "shortcut",
+                    {"command": command, "shortcut_risk": matched_sc[1].name},
+                ):
+                    self._sm.transition(State.IDLE)
+                    self._ui.emit("state", "IDLE")
+                    self._floating_ui.restore_after_task(getattr(self, "_last_gate_message", "Action cancelled."))
+                    self._task_active = False
+                    return False
+                self._monitor.arm(self.vision_agent.grab_raw("pre_shortcut"))
+                if try_shortcut(command):
+                    logger.info(f"[Agent] ⚡ Shortcut executed.")
+                    self._sm.transition(State.IDLE)
+                    self._ui.emit("state", "IDLE")
+                    self._ui.emit("done", True)
+                    result_msg = f"✓ Done: {command}"
+                    say(result_msg)
+                    threading.Timer(3.0, self._monitor.disarm).start()
+                    self._floating_ui.restore_after_task(result_msg)
+                    self._task_active = False
+                    return True
+                self._monitor.disarm()
 
         # App specialists own clear, well-known workflows. Use them before the
         # generic planner or cached skill so stale LLM traces cannot replace a
@@ -1425,7 +1438,12 @@ class Agent:
         elif _is_multi_app:
             # UFO / Cradle Dual-Agent Hierarchy for multi-application workflows
             from ice.agents.ufo import HostAgent
-            host = HostAgent(executive=self.executive)
+            host = HostAgent(
+                executive=self.executive,
+                confirm_cb=lambda atype, _p, reason: self._confirm_action(
+                    atype, f"Shall I proceed with {atype.replace('_', ' ')}? ({reason})"
+                ),
+            )
             logger.info(f"[Agent] Routing multi-app task to UFO HostAgent: {command}")
             if host.execute_cross_app_task(command):
                 self._sm.transition(State.IDLE)
@@ -2754,6 +2772,8 @@ class Agent:
 
         mcp_decision = self._try_mcp_fast_path(subgoal, command)
 
+        from ice.shortcuts import match_shortcut
+        matched_node_sc = None if (mcp_decision is not None or specialist is not None) else match_shortcut(subgoal)
         if mcp_decision is not None:
             from ice.agents.reasoning_agent import ActionDecision
             decision = ActionDecision(
@@ -2794,7 +2814,22 @@ class Agent:
             act_success = self.executor_agent.execute(decision, self.world_state)
             self._monitor.disarm()
 
-        elif try_shortcut(subgoal):
+        elif matched_node_sc is not None:
+            if not self._gate_action(
+                command,
+                "shortcut",
+                {"command": subgoal, "shortcut_risk": matched_node_sc[1].name},
+            ):
+                node.state = TaskState.FAILED
+                self._cancel_plan = True
+                if not node.is_background:
+                    self._sm.transition(State.IDLE)
+                    self._ui.emit("state", "IDLE")
+                return
+            if not try_shortcut(subgoal):
+                node.state = TaskState.FAILED
+                self._cancel_plan = True
+                return
             logger.info(f"[Agent] ⚡ Shortcut executed for sub-goal: {subgoal}")
             from ice.agents.reasoning_agent import ActionDecision
             decision = ActionDecision(

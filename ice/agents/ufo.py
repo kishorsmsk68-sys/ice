@@ -118,6 +118,36 @@ class AppAgentResult:
     error_message: Optional[str] = None
 
 
+def _gate_ufo_action(
+    command: str,
+    action_type: str,
+    params: Optional[dict[str, Any]] = None,
+    confirm_cb: Optional[Callable[[str, dict, str], bool]] = None,
+) -> tuple[bool, str]:
+    """Gate UFO HostAgent / AppAgent actions through the shared authorize_action gate."""
+    try:
+        from ice.kernel.models import ActionOrigin, KernelAction
+        from ice.kernel.safety import authorize_action
+
+        action = KernelAction(
+            action_type=action_type,
+            params=dict(params or {}),
+            thought=command,
+            origin=ActionOrigin.USER,
+        )
+        allowed, verdict = authorize_action(
+            command,
+            action,
+            confirm_cb=confirm_cb,
+        )
+        if not allowed:
+            return False, f"Action cancelled or blocked: {verdict.reason}"
+        return True, ""
+    except Exception as exc:
+        logger.error(f"[UFO] Shared gate error for '{action_type}': {exc}. Failing closed.")
+        return False, "I could not verify that action safely, so I stopped it."
+
+
 class AppAgent:
     """
     Intra-Application Specialist Agent (UFO / Cradle).
@@ -163,6 +193,7 @@ class AppAgent:
         sub_goal: SubGoal,
         cross_state: CrossAppState,
         execute_fn: Optional[Callable[[dict], bool]] = None,
+        confirm_cb: Optional[Callable[[str, dict, str], bool]] = None,
     ) -> AppAgentResult:
         """
         Execute intra-app sub-goal with local reflection loop.
@@ -183,6 +214,22 @@ class AppAgent:
             if action_type == "type":
                 action_params["text"] = str(local_inputs.get(sub_goal.input_keys[0], "")) if sub_goal.input_keys else ""
             action_to_run = {"action": action_type, "params": action_params}
+
+            allowed, blocked_reason = _gate_ufo_action(
+                sub_goal.description,
+                action_type,
+                action_params,
+                confirm_cb=confirm_cb,
+            )
+            if not allowed:
+                sub_goal.status = "FAILED"
+                return AppAgentResult(
+                    status=AppAgentStatus.FAILED,
+                    sub_goal_id=sub_goal.id,
+                    app_name=self.app_name,
+                    step_count=step_count,
+                    error_message=blocked_reason,
+                )
 
             if execute_fn is not None:
                 success = bool(execute_fn(action_to_run))
@@ -258,8 +305,13 @@ class HostAgent:
       5. Cross-app state routing and synchronization.
     """
 
-    def __init__(self, executive: Optional[Any] = None) -> None:
+    def __init__(
+        self,
+        executive: Optional[Any] = None,
+        confirm_cb: Optional[Callable[[str, dict, str], bool]] = None,
+    ) -> None:
         self.executive = executive
+        self._confirm_cb = confirm_cb
         self.cross_state = CrossAppState()
         self.app_agents: Dict[str, AppAgent] = {}
         self.sub_goals: List[SubGoal] = []
@@ -333,6 +385,16 @@ class HostAgent:
         except Exception:
             pass
 
+        allowed, blocked_reason = _gate_ufo_action(
+            f"open {app_name}",
+            "open_app",
+            {"name": app_name},
+            confirm_cb=self._confirm_cb,
+        )
+        if not allowed:
+            logger.warning(f"[HostAgent] Launch blocked for '{app_name}': {blocked_reason}")
+            return False
+
         try:
             from ice.act import execute as act_execute
             logger.info(f"[HostAgent] App '{target}' not focused; launching via open_app.")
@@ -372,7 +434,11 @@ class HostAgent:
                 self.switch_to_app(sub_goal.app_name)
 
             agent = self.get_or_create_app_agent(sub_goal.app_name)
-            result = agent.execute_sub_goal(sub_goal, self.cross_state)
+            result = agent.execute_sub_goal(
+                sub_goal,
+                self.cross_state,
+                confirm_cb=self._confirm_cb,
+            )
 
             if result.status == AppAgentStatus.DELEGATE_SWITCH and result.next_app_hint:
                 logger.info(f"[HostAgent] Sub-goal requested delegation to: {result.next_app_hint}")
