@@ -312,3 +312,97 @@ def get_safety_gate() -> SafetyGate:
     if _safety_gate is None:
         _safety_gate = SafetyGate()
     return _safety_gate
+
+
+_UNGATED_CONTROL_ACTIONS = frozenset({"stop", "cancel", "abort"})
+
+
+def authorize_action(
+    user_prompt: str,
+    action: KernelAction,
+    *,
+    snapshot: Any = None,
+    screen_summary: str = "",
+    stall_count: int = 0,
+    needs_second_opinion: bool = False,
+    confirm_cb: Optional[Any] = None,
+) -> tuple[bool, SafetyVerdict]:
+    """Single shared safety + second-opinion gate for all action execution paths.
+
+    Stop/cancel/abort actions are intentionally ungated.
+    Returns (allowed, verdict). When confirm_cb is provided and approves a
+    needs_confirm verdict, sets `action._user_approved = True`.
+    """
+    if action.action_type.lower() in _UNGATED_CONTROL_ACTIONS:
+        return True, SafetyVerdict(
+            allow=True,
+            needs_confirm=False,
+            reason="Stop/cancel control action is ungated",
+            risk=RiskTier.SAFE,
+            origin=action.origin,
+        )
+
+    verdict = get_safety_gate().evaluate(
+        action,
+        transcript=user_prompt,
+        screen_text=screen_summary,
+    )
+
+    if verdict.allow:
+        from ice.kernel.router import get_router
+
+        router = get_router()
+        requires_review = bool(needs_second_opinion or getattr(action, "needs_second_opinion", False))
+        if not requires_review:
+            try:
+                plan = router.plan_route(user_prompt, snapshot, stall_count=stall_count)
+                requires_review = bool(plan.needs_second_opinion)
+            except Exception as plan_err:
+                logger.warning(f"[SafetyGate] Route planning failed: {plan_err}. Requiring confirmation.")
+                verdict = SafetyVerdict(
+                    allow=False,
+                    needs_confirm=True,
+                    reason="Safety route check failed; explicit confirmation required.",
+                    risk=verdict.risk,
+                    origin=verdict.origin,
+                )
+        if verdict.allow and requires_review:
+            try:
+                second_ok = bool(
+                    router.get_second_opinion(
+                        user_prompt, action, screen_summary=screen_summary
+                    )
+                )
+            except Exception as sec_err:
+                logger.warning(
+                    f"[SafetyGate] Second opinion check failed: {sec_err}. Requiring user confirmation."
+                )
+                second_ok = False
+            if not second_ok:
+                verdict = SafetyVerdict(
+                    allow=False,
+                    needs_confirm=True,
+                    reason="Second-opinion safety review did not approve this action.",
+                    risk=verdict.risk,
+                    origin=verdict.origin,
+                )
+
+    if verdict.allow:
+        return True, verdict
+
+    if not verdict.needs_confirm:
+        return False, verdict
+
+    if confirm_cb is None:
+        return False, verdict
+
+    try:
+        approved = bool(confirm_cb(action.action_type, action.params or {}, verdict.reason))
+    except Exception as exc:
+        logger.error(f"[SafetyGate] Confirmation handler raised exception: {exc}")
+        approved = False
+
+    if approved:
+        setattr(action, "_user_approved", True)
+        return True, verdict
+    return False, verdict

@@ -236,91 +236,72 @@ class Executive:
                 logger.warning(f"[Executive] Action '{action.action_type}' is stale (v{action.bound_state_version} vs current v{snapshot.version}). Re-orienting.")
                 continue
 
-            # ── 3.5. SAFETY GATE (Origin Tagging & Grounding Check) ────────
-            from ice.kernel.safety import get_safety_gate
-            safety_gate = get_safety_gate()
+            # ── 3.5. SHARED SAFETY + SECOND-OPINION GATE ────────────────────
+            from ice.kernel.safety import authorize_action
             screen_summary = str(snapshot.detected_elements[:5]) if snapshot.detected_elements else ""
-            verdict = safety_gate.evaluate(action, transcript=prompt, screen_text=screen_summary)
+            stall_count = 1 if self.recovery.detect_stall(snapshot) else 0
 
-            # Second-opinion consensus gate for stalled/flagged actions
-            if verdict.allow:
-                from ice.kernel.router import get_router
-                router = get_router()
-                stall_count = 1 if self.recovery.detect_stall(snapshot) else 0
-                route_plan = router.plan_route(prompt, snapshot, stall_count=stall_count)
-                if getattr(action, "needs_second_opinion", False) or route_plan.needs_second_opinion:
+            def _exec_confirm(action_type: str, params: dict, reason: str) -> bool:
+                logger.warning(f"[Executive] ⚠️ Safety Gate requires confirmation: {reason}")
+                confirm_prompt = f"Shall I proceed with {action_type.replace('_', ' ')}?"
+                if params.get("contact"):
+                    confirm_prompt = f"Shall I send this to {params['contact']}, sir?"
+                say(confirm_prompt)
+                if ui_emit_cb:
+                    ui_emit_cb("approval", {
+                        "action": action_type,
+                        "params": params,
+                        "reason": reason,
+                    })
+
+                handler = approval_cb or getattr(self, "approval_cb", None)
+                if handler is None:
                     try:
-                        second_ok = bool(router.get_second_opinion(prompt, action, screen_summary=screen_summary))
-                    except Exception as sec_err:
-                        logger.warning(f"[Executive] Second opinion check failed: {sec_err}. Requiring user confirmation.")
-                        second_ok = False
-                    if not second_ok:
-                        from ice.kernel.models import SafetyVerdict
-                        verdict = SafetyVerdict(
-                            allow=False,
-                            needs_confirm=True,
-                            reason="Second-opinion safety review did not approve this action.",
-                            risk=verdict.risk,
-                            origin=verdict.origin,
-                        )
+                        from ice.safety import _approval_handler
+                        handler = _approval_handler
+                    except Exception:
+                        handler = None
+                if handler is None:
+                    logger.error(f"[Executive] No approval handler configured; denying unconfirmed action: {action_type}")
+                    return False
+                try:
+                    return bool(handler(action_type, params, reason))
+                except Exception as exc:
+                    logger.error(f"[Executive] Approval handler raised exception: {exc}")
+                    return False
 
-            if not verdict.allow:
+            allowed, verdict = authorize_action(
+                prompt,
+                action,
+                snapshot=snapshot,
+                screen_summary=screen_summary,
+                stall_count=stall_count,
+                confirm_cb=_exec_confirm,
+            )
+
+            if not allowed:
                 if verdict.needs_confirm:
-                    logger.warning(f"[Executive] ⚠️ Safety Gate requires confirmation: {verdict.reason}")
-                    confirm_prompt = f"Shall I proceed with {action.action_type.replace('_', ' ')}?"
-                    if action.params.get("contact"):
-                        confirm_prompt = f"Shall I send this to {action.params['contact']}, sir?"
-                    say(confirm_prompt)
-                    if ui_emit_cb:
-                        ui_emit_cb("approval", {
-                            "action": action.action_type,
-                            "params": action.params,
-                            "reason": verdict.reason
-                        })
-
-                    # Resolve approval handler
-                    handler = approval_cb or getattr(self, "approval_cb", None)
-                    if handler is None:
-                        try:
-                            from ice.safety import _approval_handler
-                            handler = _approval_handler
-                        except Exception:
-                            handler = None
-
-                    approved = False
-                    if handler is not None:
-                        try:
-                            approved = bool(handler(action.action_type, action.params or {}, verdict.reason))
-                        except Exception as exc:
-                            logger.error(f"[Executive] Approval handler raised exception: {exc}")
-                            approved = False
-                    else:
-                        logger.error(f"[Executive] No approval handler configured; denying unconfirmed action: {action.action_type}")
-                        approved = False
-
-                    if not approved:
-                        logger.warning(f"[Executive] Action '{action.action_type}' denied or timed out. Halting task.")
-                        say("Action cancelled, sir.")
-                        self.sm.fail_goal(f"Confirmation denied for {action.action_type}")
-                        if hasattr(self, "recorder") and self.recorder:
-                            try:
-                                self.recorder.finish_trace(success=False, verified=False, failure_code="CONFIRMATION_DENIED")
-                            except Exception:
-                                pass
-                        return False
-
-                    setattr(action, "_user_approved", True)
-                    logger.info(f"[Executive] Action '{action.action_type}' approved by user. Proceeding.")
-                else:
-                    logger.error(f"[Executive] 🛑 Safety Gate BLOCKED action: {verdict.reason}")
-                    say(f"I cannot perform that action, sir: {verdict.reason}")
-                    self.sm.fail_goal(verdict.reason)
+                    logger.warning(f"[Executive] Action '{action.action_type}' denied or timed out. Halting task.")
+                    say("Action cancelled, sir.")
+                    self.sm.fail_goal(f"Confirmation denied for {action.action_type}")
                     if hasattr(self, "recorder") and self.recorder:
                         try:
-                            self.recorder.finish_trace(success=False, verified=False, failure_code=verdict.reason)
+                            self.recorder.finish_trace(success=False, verified=False, failure_code="CONFIRMATION_DENIED")
                         except Exception:
                             pass
                     return False
+                logger.error(f"[Executive] 🛑 Safety Gate BLOCKED action: {verdict.reason}")
+                say(f"I cannot perform that action, sir: {verdict.reason}")
+                self.sm.fail_goal(verdict.reason)
+                if hasattr(self, "recorder") and self.recorder:
+                    try:
+                        self.recorder.finish_trace(success=False, verified=False, failure_code=verdict.reason)
+                    except Exception:
+                        pass
+                return False
+
+            if getattr(action, "_user_approved", False):
+                logger.info(f"[Executive] Action '{action.action_type}' approved by user. Proceeding.")
 
             # ── 4. ACT ─────────────────────────────────────────────────────
             logger.info(f"[Executive] 🞡 Executing: {action.action_type} (v{action.bound_state_version} | Risk: {action.risk_tier.name})")
