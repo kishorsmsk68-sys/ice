@@ -233,50 +233,118 @@ def _emit_and_speak(agent: Any, msg: str) -> None:
     agent._ui.emit("done", True)
 
 
+def _is_loopback_url(url: str) -> bool:
+    from urllib.parse import urlsplit
+    host = (urlsplit(url if "://" in url else f"http://{url}").hostname or "").lower()
+    return host in ("127.0.0.1", "localhost", "::1")
+
+
 def try_skydive_fast_path(agent: Any, command: str) -> bool:
     """Handle multi-app opening, native Rust File Explorer ops, and explicit Edge Gemma queries."""
     from ice.skydive_engine import (
+        execute_file_plan,
         execute_multi_open,
         format_file_result,
-        handle_file_command,
+        parse_edge_gemma_query,
+        plan_file_command,
         split_commands,
         try_edge_gemma_query,
     )
 
-    # 1. Native Rust File Explorer operations (list/create/find/open/rename/move/safe-delete)
-    try:
-        fs_res = handle_file_command(command, confirm_delete=False)
-    except OSError as exc:
-        msg = f"File Explorer error: {exc}"
-        logger.warning(f"[SkydiveFS] {msg}")
-        _emit_and_speak(agent, msg)
-        return True
+    # 1. Native Rust File Explorer operations (paths resolved BEFORE asking, acted on directly)
+    plan = plan_file_command(command)
+    if plan is not None:
+        action = plan.get("action", "")
+        confirm_delete = False
 
-    if fs_res is not None:
-        if (
-            fs_res.get("action") == "safe_delete"
-            and not fs_res.get("ok")
-            and "CONFIRM_REQUIRED" in str(fs_res.get("message", ""))
-        ):
-            confirm_fn = getattr(agent, "_confirm_action", None)
-            if callable(confirm_fn):
-                target = fs_res.get("path", "")
-                approved = bool(
-                    confirm_fn(
-                        "fs_delete",
-                        f"Are you sure you want to permanently delete {target}?",
-                    )
+        if action == "safe_delete":
+            target = str(plan["path"])
+            allowed, blocked_msg = _gate_router_action(
+                agent,
+                command,
+                "delete_file",
+                {"path": target},
+                confirm_prompt=f"Permanently delete '{target}'?",
+            )
+            if not allowed:
+                logger.info(f"[SkydiveFS] {blocked_msg}")
+                _emit_and_speak(agent, blocked_msg)
+                return True
+            confirm_delete = True
+
+        elif action == "rename_or_move":
+            src = str(plan["src"])
+            dst = str(plan["dst"])
+            kind = str(plan.get("kind", "move"))
+            action_type = "rename_file" if kind == "rename" else "move_file"
+            verb = "Rename" if kind == "rename" else "Move"
+            prompt_text = (
+                f"{verb} '{src}' to '{dst}' (will overwrite existing '{dst}')?"
+                if plan.get("will_overwrite")
+                else f"{verb} '{src}' to '{dst}'?"
+            )
+            allowed, blocked_msg = _gate_router_action(
+                agent,
+                command,
+                action_type,
+                {"src": src, "dst": dst},
+                confirm_prompt=prompt_text,
+            )
+            if not allowed:
+                logger.info(f"[SkydiveFS] {blocked_msg}")
+                _emit_and_speak(agent, blocked_msg)
+                return True
+
+        elif action == "create_file":
+            target = str(plan["path"])
+            if plan.get("will_overwrite"):
+                allowed, blocked_msg = _gate_router_action(
+                    agent,
+                    command,
+                    "overwrite_file",
+                    {"path": target},
+                    confirm_prompt=f"Overwrite existing file '{target}'?",
                 )
-                if approved:
-                    fs_res = handle_file_command(command, confirm_delete=True) or fs_res
-                else:
-                    fs_res = {**fs_res, "message": f"Cancelled deleting '{target}'."}
-        msg = format_file_result(fs_res)
-        logger.info(f"[SkydiveFS] {msg}")
-        _emit_and_speak(agent, msg)
-        return True
+            else:
+                allowed, blocked_msg = _gate_router_action(
+                    agent,
+                    command,
+                    "create_file",
+                    {"path": target},
+                )
+            if not allowed:
+                logger.info(f"[SkydiveFS] {blocked_msg}")
+                _emit_and_speak(agent, blocked_msg)
+                return True
 
-    # 2. Multi-app / multi-tab open commands ("open youtube, gemini, chatgpt and calculator and notepad")
+        elif action == "create_dir":
+            target = str(plan["path"])
+            allowed, blocked_msg = _gate_router_action(
+                agent,
+                command,
+                "create_dir",
+                {"path": target},
+            )
+            if not allowed:
+                logger.info(f"[SkydiveFS] {blocked_msg}")
+                _emit_and_speak(agent, blocked_msg)
+                return True
+
+        try:
+            fs_res = execute_file_plan(plan, confirm_delete=confirm_delete)
+        except OSError as exc:
+            msg = f"File Explorer error: {exc}"
+            logger.warning(f"[SkydiveFS] {msg}")
+            _emit_and_speak(agent, msg)
+            return True
+
+        if fs_res is not None:
+            msg = format_file_result(fs_res)
+            logger.info(f"[SkydiveFS] {msg}")
+            _emit_and_speak(agent, msg)
+            return True
+
+    # 2. Multi-app / multi-tab open commands (allowlisted URLs/apps only; no file writes/uploads)
     low = (command or "").lower().strip()
     if low.startswith(("open ", "launch ", "start ")):
         parts = split_commands(command)
@@ -291,12 +359,36 @@ def try_skydive_fast_path(agent: Any, command: str) -> bool:
                 _emit_and_speak(agent, msg)
                 return True
 
-    # 3. Explicit local Edge Gemma 4 queries ("ask gemma ...", "describe image <path>")
-    edge_reply = try_edge_gemma_query(command)
-    if edge_reply is not None:
-        logger.info(f"[SkydiveEdge] {edge_reply[:120]}")
-        _emit_and_speak(agent, edge_reply)
-        return True
+    # 3. Explicit Edge Gemma 4 queries (local loopback unprompted; remote OLLAMA_HOST gated)
+    parsed_edge = parse_edge_gemma_query(command)
+    if parsed_edge is not None:
+        ollama_base = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
+        if not _is_loopback_url(ollama_base):
+            img_note = f", image='{parsed_edge['image_path']}'" if parsed_edge.get("image_path") else ""
+            prompt_preview = (parsed_edge.get("prompt") or "")[:200]
+            allowed, blocked_msg = _gate_router_action(
+                agent,
+                command,
+                "cloud_upload",
+                {
+                    "recipient": ollama_base,
+                    "message": f"prompt='{prompt_preview}'{img_note}",
+                },
+                confirm_prompt=(
+                    f"Send query to remote Ollama host '{ollama_base}'? "
+                    f"Payload: prompt='{prompt_preview}'{img_note}."
+                ),
+            )
+            if not allowed:
+                logger.warning(f"[SkydiveEdge] {blocked_msg}")
+                _emit_and_speak(agent, blocked_msg)
+                return True
+
+        edge_reply = try_edge_gemma_query(command)
+        if edge_reply is not None:
+            logger.info(f"[SkydiveEdge] {edge_reply[:120]}")
+            _emit_and_speak(agent, edge_reply)
+            return True
     return False
 
 

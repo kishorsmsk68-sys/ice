@@ -148,8 +148,8 @@ def test_task_router_delete_confirmation_hook(tmp_path):
         denied_agent = _FakeAgent(approve=False)
         assert try_skydive_fast_path(denied_agent, f"delete file {target}") is True
         assert target.exists()
-        assert denied_agent.prompts[0][0] == "fs_delete"
-        assert any("Cancelled deleting" in str(p) for k, p in denied_agent._ui.events if k == "chat")
+        assert denied_agent.prompts[0][0] == "delete_file"
+        assert any("cancelled" in str(p).lower() for k, p in denied_agent._ui.events if k == "chat")
 
         approved_agent = _FakeAgent(approve=True)
         assert try_skydive_fast_path(approved_agent, f"delete file {target}") is True

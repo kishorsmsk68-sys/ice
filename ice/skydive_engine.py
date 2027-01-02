@@ -113,13 +113,8 @@ def _open_local_file(path_str: str) -> Dict[str, Any]:
     return {"action": "open_file", "path": str(target), "ok": True}
 
 
-def handle_file_command(
-    command: str,
-    *,
-    confirm_delete: bool = False,
-    open_file_fn: Optional[Callable[[str], Any]] = None,
-) -> Optional[Dict[str, Any]]:
-    """Run native Rust File Explorer commands (list, find, open, create, rename/move, safe delete)."""
+def plan_file_command(command: str) -> Optional[Dict[str, Any]]:
+    """Parse a File Explorer command and resolve all target paths before prompting or acting."""
     low = (command or "").strip()
     llow = low.lower()
 
@@ -130,12 +125,8 @@ def handle_file_command(
         re.IGNORECASE,
     )
     if m_open_path:
-        path = m_open_path.group(1).strip().strip('"')
-        if open_file_fn is not None:
-            open_file_fn(path)
-            set_last_file_path(path)
-            return {"action": "open_file", "path": path, "ok": True}
-        return _open_local_file(path)
+        path = str(Path(m_open_path.group(1).strip().strip('"')).resolve())
+        return {"action": "open_file", "path": path}
 
     # Open recently created/renamed file: "open that file i renamed before"
     if re.match(
@@ -143,80 +134,151 @@ def handle_file_command(
         llow.strip(" .!?"),
     ):
         if _last_file_path:
-            if open_file_fn is not None:
-                open_file_fn(_last_file_path)
-                return {"action": "open_file", "path": _last_file_path, "ok": True}
-            return _open_local_file(_last_file_path)
+            return {"action": "open_file", "path": str(Path(_last_file_path).resolve())}
         return {
             "action": "open_file",
             "path": "",
-            "ok": False,
+            "missing_memory": True,
             "message": "I don't remember a recently created or renamed file yet.",
         }
+
+    # List directory: "list files in D:\ice"
+    m_list = re.match(r"^(?:list|show)\s+(?:files|folders|dir|directory)?\s*(?:in|at)?\s+\"?([a-zA-Z]:[\\/][^\r\n\"]+)\"?$", low, re.IGNORECASE)
+    if m_list:
+        path = str(Path(m_list.group(1).strip().strip('"')).resolve())
+        return {"action": "list_dir", "path": path}
+
+    # Create folder: "create folder D:\ice\tmp_test"
+    m_mkdir = re.match(r"^(?:create|make)\s+(?:a\s+)?(?:folder|directory|dir)\s+(?:at\s+)?\"?([a-zA-Z]:[\\/][^\r\n\"]+)\"?$", low, re.IGNORECASE)
+    if m_mkdir:
+        path = str(Path(m_mkdir.group(1).strip().strip('"')).resolve())
+        return {"action": "create_dir", "path": path}
+
+    # Create file: "create file D:\ice\note.txt"
+    m_mkfile = re.match(r"^(?:create|make)\s+(?:a\s+)?file\s+(?:at\s+)?\"?([a-zA-Z]:[\\/][^\r\n\"]+)\"?$", low, re.IGNORECASE)
+    if m_mkfile:
+        path_obj = Path(m_mkfile.group(1).strip().strip('"')).resolve()
+        return {"action": "create_file", "path": str(path_obj), "will_overwrite": path_obj.exists()}
+
+    # Rename / move: "rename D:\ice\a.txt to b.txt" or "move file D:\ice\a.txt to D:\ice\sub\a.txt"
+    m_mv = re.match(
+        r"^(rename|move)\s+(?:(?:file|folder|dir|path)\s+)?\"?([a-zA-Z]:[\\/][^\r\n\"]+?)\"?\s+(?:to|into)\s+\"?([^\r\n\"]+)\"?$",
+        low,
+        re.IGNORECASE,
+    )
+    if m_mv:
+        verb = m_mv.group(1).lower()
+        src_obj = Path(m_mv.group(2).strip().strip('"')).resolve()
+        raw_dst = m_mv.group(3).strip().strip('"')
+        dst_obj = Path(raw_dst)
+        if not dst_obj.is_absolute():
+            dst_obj = src_obj.parent / raw_dst
+        dst_obj = dst_obj.resolve()
+        kind = "rename" if verb == "rename" and src_obj.parent == dst_obj.parent else "move"
+        return {
+            "action": "rename_or_move",
+            "kind": kind,
+            "src": str(src_obj),
+            "dst": str(dst_obj),
+            "will_overwrite": dst_obj.exists(),
+        }
+
+    # Safe delete (Freefall guardrail): "delete file D:\ice\note.txt"
+    m_del = re.match(r"^(?:delete|remove)\s+(?:file|folder|dir|path)?\s*\"?([a-zA-Z]:[\\/][^\r\n\"]+)\"?$", low, re.IGNORECASE)
+    if m_del:
+        path = str(Path(m_del.group(1).strip().strip('"')).resolve())
+        return {"action": "safe_delete", "path": path}
+
+    # Search files: "find files named report in D:\ice"
+    m_find = re.match(r"^(?:find|search)\s+(?:files?|folders?)\s+(?:named\s+)?\"?([^\s\"]+)\"?\s+in\s+\"?([a-zA-Z]:[\\/][^\r\n\"]+)\"?$", llow)
+    if m_find:
+        q = m_find.group(1).strip('"')
+        root = str(Path(m_find.group(2).strip().strip('"')).resolve())
+        return {"action": "find_files", "query": q, "root": root}
+
+    return None
+
+
+def execute_file_plan(
+    plan: Dict[str, Any],
+    *,
+    confirm_delete: bool = False,
+    open_file_fn: Optional[Callable[[str], Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Execute a previously resolved file plan using its exact resolved paths."""
+    action = plan.get("action")
+    if action == "open_file":
+        if plan.get("missing_memory"):
+            return {
+                "action": "open_file",
+                "path": "",
+                "ok": False,
+                "message": str(plan.get("message", "No remembered file.")),
+            }
+        path = str(plan["path"])
+        if open_file_fn is not None:
+            open_file_fn(path)
+            set_last_file_path(path)
+            return {"action": "open_file", "path": path, "ok": True}
+        return _open_local_file(path)
 
     try:
         import ice_core
     except ImportError:
         return None
 
-    # List directory: "list files in D:\ice"
-    m_list = re.match(r"^(?:list|show)\s+(?:files|folders|dir|directory)?\s*(?:in|at)?\s+\"?([a-zA-Z]:[\\/][^\r\n\"]+)\"?$", low, re.IGNORECASE)
-    if m_list:
-        path = m_list.group(1).strip().strip('"')
+    if action == "list_dir":
+        path = str(plan["path"])
         entries = ice_core.fs_list_dir(path, 50)
         return {"action": "list_dir", "path": path, "entries": entries, "count": len(entries)}
 
-    # Create folder: "create folder D:\ice\tmp_test"
-    m_mkdir = re.match(r"^(?:create|make)\s+(?:a\s+)?(?:folder|directory|dir)\s+(?:at\s+)?\"?([a-zA-Z]:[\\/][^\r\n\"]+)\"?$", low, re.IGNORECASE)
-    if m_mkdir:
-        path = m_mkdir.group(1).strip().strip('"')
+    if action == "create_dir":
+        path = str(plan["path"])
         ok = ice_core.fs_create_dir(path)
         return {"action": "create_dir", "path": path, "ok": ok}
 
-    # Create file: "create file D:\ice\note.txt"
-    m_mkfile = re.match(r"^(?:create|make)\s+(?:a\s+)?file\s+(?:at\s+)?\"?([a-zA-Z]:[\\/][^\r\n\"]+)\"?$", low, re.IGNORECASE)
-    if m_mkfile:
-        path = m_mkfile.group(1).strip().strip('"')
+    if action == "create_file":
+        path = str(plan["path"])
         ok = ice_core.fs_create_file(path, "")
         if ok:
             set_last_file_path(path)
         return {"action": "create_file", "path": path, "ok": ok}
 
-    # Rename / move: "rename D:\ice\a.txt to b.txt" or "move file D:\ice\a.txt to D:\ice\sub\a.txt"
-    m_mv = re.match(
-        r"^(?:rename|move)\s+(?:(?:file|folder|dir|path)\s+)?\"?([a-zA-Z]:[\\/][^\r\n\"]+?)\"?\s+(?:to|into)\s+\"?([^\r\n\"]+)\"?$",
-        low,
-        re.IGNORECASE,
-    )
-    if m_mv:
-        src = m_mv.group(1).strip().strip('"')
-        raw_dst = m_mv.group(2).strip().strip('"')
-        dst_path = Path(raw_dst)
-        if not dst_path.is_absolute():
-            dst_path = Path(src).parent / raw_dst
-        dst = str(dst_path)
+    if action == "rename_or_move":
+        src = str(plan["src"])
+        dst = str(plan["dst"])
         ok = ice_core.fs_rename_or_move(src, dst)
         if ok:
             set_last_file_path(dst)
         return {"action": "rename_or_move", "src": src, "dst": dst, "ok": ok}
 
-    # Safe delete (Freefall guardrail): "delete file D:\ice\note.txt"
-    m_del = re.match(r"^(?:delete|remove)\s+(?:file|folder|dir|path)?\s*\"?([a-zA-Z]:[\\/][^\r\n\"]+)\"?$", low, re.IGNORECASE)
-    if m_del:
-        path = m_del.group(1).strip().strip('"')
+    if action == "safe_delete":
+        path = str(plan["path"])
         ok, msg = ice_core.fs_safe_delete(path, confirm_delete)
-        if ok and _last_file_path and Path(path) == Path(_last_file_path):
+        if ok and _last_file_path and Path(path).resolve() == Path(_last_file_path).resolve():
             set_last_file_path(None)
         return {"action": "safe_delete", "path": path, "ok": ok, "message": msg}
 
-    # Search files: "find files named report in D:\ice"
-    m_find = re.match(r"^(?:find|search)\s+(?:files?|folders?)\s+(?:named\s+)?\"?([^\s\"]+)\"?\s+in\s+\"?([a-zA-Z]:[\\/][^\r\n\"]+)\"?$", llow)
-    if m_find:
-        q, root = m_find.group(1).strip('"'), m_find.group(2).strip().strip('"')
+    if action == "find_files":
+        q = str(plan["query"])
+        root = str(plan["root"])
         hits = ice_core.fs_find_files(root, q, 25)
         return {"action": "find_files", "query": q, "root": root, "hits": hits}
 
     return None
+
+
+def handle_file_command(
+    command: str,
+    *,
+    confirm_delete: bool = False,
+    open_file_fn: Optional[Callable[[str], Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Run native Rust File Explorer commands (list, find, open, create, rename/move, safe delete)."""
+    plan = plan_file_command(command)
+    if plan is None:
+        return None
+    return execute_file_plan(plan, confirm_delete=confirm_delete, open_file_fn=open_file_fn)
 
 
 def format_file_result(res: Dict[str, Any]) -> str:
@@ -293,6 +355,30 @@ def ask_gemma4_edge(
     return str(resp.json()["message"]["content"]).strip()
 
 
+def parse_edge_gemma_query(command: str) -> Optional[Dict[str, Optional[str]]]:
+    """Parse an explicit Edge Gemma / image inspection command without making any network call."""
+    if os.environ.get("ICE_EDGE_GEMMA_ENABLED", "1").strip().lower() in ("0", "false", "no"):
+        return None
+    text = (command or "").strip()
+    if not text:
+        return None
+
+    m_img = re.match(
+        r"^(?:describe|analyze|inspect|read)\s+(?:the\s+)?(?:image|screenshot|picture|photo)\s+\"?([a-zA-Z]:[\\/][^\r\n\"|:]+?\.(?:png|jpe?g|webp|bmp))\"?(?:\s*[:|-]\s*(.+))?$",
+        text,
+        re.IGNORECASE,
+    )
+    if m_img:
+        img_path = str(Path(m_img.group(1).strip()).resolve())
+        prompt = (m_img.group(2) or "Describe the main elements visible in this image concisely.").strip()
+        return {"prompt": prompt, "image_path": img_path}
+
+    m_ask = re.match(r"^(?:ask\s+gemma|ask\s+edge|local\s+ai)\s*[:,-]?\s+(.+)$", text, re.IGNORECASE)
+    if m_ask:
+        return {"prompt": m_ask.group(1).strip(), "image_path": None}
+    return None
+
+
 def try_edge_gemma_query(
     command: str,
     *,
@@ -304,32 +390,13 @@ def try_edge_gemma_query(
     Returns None for normal desktop commands or when Ollama is unavailable so the caller
     falls through cleanly without hijacking apps, WhatsApp, Gmail, or 3D Studio.
     """
-    if os.environ.get("ICE_EDGE_GEMMA_ENABLED", "1").strip().lower() in ("0", "false", "no"):
+    parsed = parse_edge_gemma_query(command)
+    if parsed is None:
         return None
-    text = (command or "").strip()
-    if not text:
-        return None
-
-    image_path: Optional[str] = None
-    prompt: Optional[str] = None
-
-    m_img = re.match(
-        r"^(?:describe|analyze|inspect|read)\s+(?:the\s+)?(?:image|screenshot|picture|photo)\s+\"?([a-zA-Z]:[\\/][^\r\n\"|:]+?\.(?:png|jpe?g|webp|bmp))\"?(?:\s*[:|-]\s*(.+))?$",
-        text,
-        re.IGNORECASE,
-    )
-    if m_img:
-        image_path = m_img.group(1).strip()
-        if not Path(image_path).is_file():
-            return f"Image not found: {image_path}"
-        prompt = (m_img.group(2) or "Describe the main elements visible in this image concisely.").strip()
-    else:
-        m_ask = re.match(r"^(?:ask\s+gemma|ask\s+edge|local\s+ai)\s*[:,-]?\s+(.+)$", text, re.IGNORECASE)
-        if m_ask:
-            prompt = m_ask.group(1).strip()
-
-    if not prompt:
-        return None
+    image_path = parsed["image_path"]
+    prompt = parsed["prompt"] or ""
+    if image_path is not None and not Path(image_path).is_file():
+        return f"Image not found: {image_path}"
 
     try:
         return ask_gemma4_edge(
