@@ -91,14 +91,15 @@ def test_grounded_send_media_prompts_once_and_respects_deny_and_approve():
         safety_verdict=allow, approval_return=False, confirm_return=False
     )
     assert ok_deny is False
-    assert prompts_deny == ["confirm:whatsapp_send_media"]
+    # authorize_action now forces local confirmation for sends (skips Gemini, prompts ONCE)
+    assert prompts_deny == ["approval:whatsapp_send_media"]
     assert sends_deny == 0
 
     ok_allow, prompts_allow, sends_allow = _run_media_task(
-        safety_verdict=allow, approval_return=False, confirm_return=True
+        safety_verdict=allow, approval_return=True, confirm_return=False
     )
     assert ok_allow is True
-    assert prompts_allow == ["confirm:whatsapp_send_media"]
+    assert prompts_allow == ["approval:whatsapp_send_media"]
     assert sends_allow == 1
 
 

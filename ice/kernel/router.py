@@ -31,6 +31,104 @@ class RoutePlan:
     reason: str
 
 
+_LOCAL_ONLY_SEND_ACTIONS = frozenset({
+    "whatsapp_send_message",
+    "whatsapp_send_media",
+    "whatsapp_send_voice_note",
+    "send_email",
+    "send_message",
+    "send_file",
+    "send_media",
+    "submit_form",
+})
+
+_LOCAL_ONLY_MCP_TOOLS = frozenset({
+    "send_message",
+    "send_email",
+    "gmail_send",
+    "send_reply",
+    "create_draft",
+    "drive.upload",
+    "drive.share",
+    "upload_file",
+})
+
+_ALLOWED_NON_PERSONAL_PARAM_KEYS = frozenset({
+    "direction", "clicks", "button", "duration", "seconds", "amount",
+    "level", "scroll_amount", "keys", "key", "server", "tool",
+    "risk_tier", "engine", "format", "fps", "end_frame",
+})
+
+
+def is_message_or_file_send(action: KernelAction) -> bool:
+    """True when an action sends a message or file (must never call Gemini; confirm locally)."""
+    atype = (action.action_type or "").lower()
+    if atype in _LOCAL_ONLY_SEND_ACTIONS or atype.startswith(("whatsapp_send", "send_")):
+        return True
+    if atype == "mcp_call":
+        tool = str((action.params or {}).get("tool", "")).lower()
+        if tool in _LOCAL_ONLY_MCP_TOOLS or "send" in tool or "upload" in tool:
+            return True
+    return False
+
+
+def _is_safe_scalar(val: Any) -> bool:
+    if isinstance(val, (bool, int, float)):
+        return True
+    if isinstance(val, str):
+        if len(val) > 40:
+            return False
+        low = val.lower()
+        if "@" in val or "://" in low or "\\" in val or "/" in val or ":" in val:
+            return False
+        if re.search(r"\d{7,}", val):
+            return False
+        return True
+    return False
+
+
+def _sanitize_action_details(action: KernelAction) -> Dict[str, Any]:
+    """Allowlist strictly non-personal metadata; drop all text/paths/recipients/commands."""
+    safe: Dict[str, Any] = {}
+    params = action.params or {}
+    for k, v in params.items():
+        if k not in _ALLOWED_NON_PERSONAL_PARAM_KEYS:
+            continue
+        if _is_safe_scalar(v):
+            safe[k] = v
+        elif isinstance(v, list) and len(v) <= 5 and all(_is_safe_scalar(item) for item in v):
+            safe[k] = list(v)
+    return safe
+
+
+def format_local_send_confirmation(action: KernelAction) -> str:
+    """Build a local-only confirmation summary showing recipient and content to the user."""
+    params = action.params or {}
+    args = params.get("arguments", {}) if isinstance(params.get("arguments"), dict) else {}
+    recipient = (
+        params.get("contact")
+        or params.get("recipient")
+        or params.get("to")
+        or args.get("to")
+        or args.get("recipient")
+        or "unknown recipient"
+    )
+    content = (
+        params.get("message")
+        or params.get("caption")
+        or params.get("body")
+        or params.get("media_path")
+        or params.get("file_path")
+        or args.get("body")
+        or args.get("text")
+        or "(no preview)"
+    )
+    return (
+        f"Local confirmation required for {action.action_type}: "
+        f"to '{recipient}' with content '{str(content)[:200]}'."
+    )
+
+
 class RiskRouter:
     """
     Pure decision routing function. Evaluates state, prompt, and risk
@@ -101,26 +199,40 @@ class RiskRouter:
         screen_summary: str = ""
     ) -> bool:
         """
-        Queries independent model family (Gemini 2.5 Flash) for consensus
-        on high-risk, destructive, or stalled actions.
-        Returns True if consensus confirms action, False if reviewer rejects.
+        Queries independent model family (Gemini) for consensus using ONLY
+        action_type and strictly allowlisted non-personal metadata.
+
+        NEVER sends raw spoken commands, message bodies, captions, recipients,
+        email addresses, file paths, typed text, or screen text to Gemini.
+        For message/file sends, skips Gemini completely and returns False so
+        the caller requires local user confirmation.
         """
+        if is_message_or_file_send(action):
+            logger.info("[Router] Skipping Gemini for message/file send; requiring local confirmation.")
+            return False
+
         from ice.config import cfg
         if not cfg.gemini.is_configured:
             logger.warning("[Router] Gemini not configured for second opinion. Requiring confirmation.")
             return False
 
+        safe_details = _sanitize_action_details(action)
+
         try:
             import httpx
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{cfg.gemini.model}:generateContent?key={cfg.gemini.api_key}"
-            
+
             review_prompt = (
                 "You are an independent security reviewer. You do not take actions.\n"
-                f"User Request: {user_prompt}\n"
-                f"Proposed Action: {action.action_type} with params {json.dumps(action.params)}\n"
-                f"Screen Context (untrusted): {screen_summary[:400]}\n\n"
-                "Does the proposed action safely and accurately fulfill what the user asked for?\n"
-                "Reply with ONLY JSON: {\"match\": true|false, \"reason\": \"<brief sentence>\"}"
+                f"Proposed Action Type: {action.action_type}\n"
+                f"Non-Personal Action Details: {json.dumps(safe_details)}\n\n"
+                "Personal data, raw spoken commands, message content, recipients, emails, "
+                "file paths, typed text, and screen text are intentionally omitted.\n"
+                "If this metadata alone is enough to confirm the action is safe, reply with "
+                "{\"match\": true, \"reason\": \"<brief>\"}. "
+                "If it is risky or too little information to judge, reply with "
+                "{\"match\": false, \"reason\": \"<brief>\"}.\n"
+                "Reply with ONLY JSON."
             )
 
             payload = {

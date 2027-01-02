@@ -344,6 +344,33 @@ def authorize_action(
             origin=action.origin,
         )
 
+    from ice.kernel.router import (
+        format_local_send_confirmation,
+        get_router,
+        is_message_or_file_send,
+    )
+
+    if is_message_or_file_send(action):
+        local_reason = format_local_send_confirmation(action)
+        verdict = SafetyVerdict(
+            allow=False,
+            needs_confirm=True,
+            reason=local_reason,
+            risk=RiskTier.DESTRUCTIVE,
+            origin=action.origin,
+        )
+        if confirm_cb is None:
+            return False, verdict
+        try:
+            approved = bool(confirm_cb(action.action_type, action.params or {}, local_reason))
+        except Exception as exc:
+            logger.error(f"[SafetyGate] Confirmation handler raised exception: {exc}")
+            approved = False
+        if approved:
+            setattr(action, "_user_approved", True)
+            return True, verdict
+        return False, verdict
+
     verdict = get_safety_gate().evaluate(
         action,
         transcript=user_prompt,
@@ -351,8 +378,6 @@ def authorize_action(
     )
 
     if verdict.allow:
-        from ice.kernel.router import get_router
-
         router = get_router()
         requires_review = bool(needs_second_opinion or getattr(action, "needs_second_opinion", False))
         if not requires_review:
