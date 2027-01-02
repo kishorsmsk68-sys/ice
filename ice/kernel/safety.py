@@ -66,8 +66,9 @@ _POWER_CMD_RE = re.compile(
 )
 
 _TYPED_POWER_CMD_RE = re.compile(
-    r"^\s*(?:sudo\s+)?(?:shutdown|restart-computer|stop-computer|poweroff|reboot)(?:\s|$)"
-    r"|\b(?:restart-computer|stop-computer)\b",
+    r"^\s*(?:sudo\s+|cmd(?:\.exe)?\s+/[ck]\s+)?(?:shutdown(?:\.exe)?|restart-computer|stop-computer|poweroff|reboot)(?:\s|$)"
+    r"|\b(?:restart-computer|stop-computer)\b"
+    r"|\bcmd(?:\.exe)?\s+/[ck]\s+.*\bshutdown(?:\.exe)?\b",
     re.IGNORECASE,
 )
 

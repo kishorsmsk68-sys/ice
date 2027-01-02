@@ -19,6 +19,11 @@ from ice.kernel.safety import SafetyGate
         ("type", {"text": "Restart-Computer"}),
         ("type", {"text": "Stop-Computer -Force"}),
         ("type_text", {"text": "shutdown /r"}),
+        ("type", {"text": "shutdown.exe /s /t 0"}),
+        ("type", {"text": "shutdown.exe /r /t 5"}),
+        ("type", {"text": "cmd /c shutdown /s /t 0"}),
+        ("type", {"text": "cmd.exe /c shutdown.exe /r"}),
+        ("type", {"text": "cmd /c echo hi && shutdown /s"}),
     ],
 )
 def test_power_commands_require_confirmation(action_type, params):
