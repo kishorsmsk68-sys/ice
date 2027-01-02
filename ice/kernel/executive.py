@@ -309,6 +309,7 @@ class Executive:
                                 pass
                         return False
 
+                    setattr(action, "_user_approved", True)
                     logger.info(f"[Executive] Action '{action.action_type}' approved by user. Proceeding.")
                 else:
                     logger.error(f"[Executive] 🛑 Safety Gate BLOCKED action: {verdict.reason}")
@@ -332,6 +333,12 @@ class Executive:
             if stop_event and stop_event.is_set():
                 logger.warning("[Executive] Stop received during action; refusing completion.")
                 self.sm.fail_goal("Stopped by user")
+                return False
+
+            # If user explicitly cancelled/denied confirmation inside execute_cb, halt immediately
+            if isinstance(output, dict) and output.get("cancelled"):
+                logger.warning(f"[Executive] Action '{action.action_type}' cancelled by user. Halting without retry.")
+                self.sm.fail_goal(f"Cancelled by user: {action.action_type}")
                 return False
 
             # If execute_cb returned a "completed" signal (from 'done' action handler)

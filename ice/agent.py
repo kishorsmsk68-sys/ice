@@ -923,11 +923,24 @@ class Agent:
 
             if atype == "whatsapp_send_media":
                 from ice.skills.whatsapp.kernel import get_whatsapp_kernel
+                contact = params.get("contact", "")
+                media_path = params.get("media_path", "")
+                caption = params.get("caption", "")
+                if not getattr(action, "_user_approved", False):
+                    confirm_q = (
+                        f"Shall I send '{media_path}' to {contact} on WhatsApp"
+                        + (f" with caption '{caption[:60]}'" if caption else "")
+                        + ", sir?"
+                    )
+                    if not self._confirm_action("whatsapp_send_media", confirm_q):
+                        say("Understood, sir. I will not send the media.")
+                        self._ui.emit("chat", "Media send cancelled.")
+                        return False, {"cancelled": True}
                 result = get_whatsapp_kernel().execute_sync(
                     "SEND_MEDIA",
-                    target=params.get("contact", ""),
-                    media_path=params.get("media_path", ""),
-                    caption=params.get("caption", ""),
+                    target=contact,
+                    media_path=media_path,
+                    caption=caption,
                     source="agent",
                     idempotency_key=action.action_id,
                 )
