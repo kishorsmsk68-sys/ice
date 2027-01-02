@@ -86,6 +86,7 @@ class Agent:
         self._voice_listening = False
         self._voice_manual_until = 0.0
         self._task_active = False
+        self._awaiting_confirmation = False
         self._cancel_plan = False
         self._stop_requested = threading.Event()
         # A short-lived clarification turn.  The next user message supplies
@@ -366,6 +367,32 @@ class Agent:
                 return command[m.end():].strip().lstrip(",.!?;: ")
         return command
 
+    _CONFIRM_YES = frozenset({
+        "yes", "yeah", "yep", "y", "sure", "proceed", "confirm",
+        "ok", "okay", "send it", "do it", "go ahead",
+    })
+    _CONFIRM_NO = frozenset({
+        "no", "nope", "n", "cancel", "stop", "abort",
+        "don't", "do not", "never mind", "nevermind",
+    })
+
+    @classmethod
+    def _is_confirmation_reply(cls, command: str) -> bool:
+        answer = " ".join(str(command or "").lower().split()).strip(" .!?;:")
+        return answer in cls._CONFIRM_YES or answer in cls._CONFIRM_NO
+
+    def _should_drop_busy_speech(self, command: str) -> bool:
+        """While a command is running, drop speech except stop/cancel or active confirmation replies."""
+        if not getattr(self, "_task_active", False):
+            return False
+        if getattr(self, "_awaiting_confirmation", False) and self._is_confirmation_reply(command):
+            return False
+        msg = "I'm busy with the current task, sir. Please wait or say stop."
+        logger.info(f"[Voice] Busy — dropped speech: '{command}'")
+        self._ui.emit("chat", msg)
+        say(msg)
+        return True
+
     def _on_deepgram_utterance(self, transcript: str) -> None:
         """
         Called by the Deepgram streamer with a final transcript.
@@ -386,6 +413,9 @@ class Agent:
             return
 
         if self._handle_intervention_command(command):
+            return
+
+        if self._should_drop_busy_speech(command):
             return
 
         logger.info(f"[Voice] Deepgram command: '{command}'")
@@ -496,7 +526,10 @@ class Agent:
 
                 if self._handle_intervention_command(command):
                     continue
-                    
+
+                if self._should_drop_busy_speech(command):
+                    continue
+
                 if command in {"hi", "hello", "hey", "bye", "good morning", "good afternoon", "good evening"}:
                     say("Hi! I'm here and ready. What would you like me to do?")
                     continue
@@ -1168,8 +1201,13 @@ class Agent:
 
     def _execute_task(self, command: str) -> bool:
         from ice.task_router import dispatch_pre_kernel
-        if dispatch_pre_kernel(self, command):
-            return True
+        prev_active = self._task_active
+        self._task_active = True
+        try:
+            if dispatch_pre_kernel(self, command):
+                return True
+        finally:
+            self._task_active = prev_active
         if getattr(self, "executive", None) is not None:
             return self._execute_task_kernel(command)
         self._task_active = True
@@ -1777,45 +1815,43 @@ class Agent:
 
         Returns True if the user confirms, False if they decline or timeout.
         """
-        # Fast-path: use floating UI approval popup (synchronous wait)
+        self._awaiting_confirmation = True
         try:
-            if hasattr(self, "_floating_ui") and self._floating_ui is not None:
-                granted = self._floating_ui.request_approval(action_key, {}, question)
-                return bool(granted)
-        except Exception:
-            pass
-
-        # Fallback: speak the question and wait for the next command to be YES/NO
-        say(question)
-        self._ui.emit("chat", question)
-        logger.info("[Agent] Awaiting destructive-action confirmation for: %s", action_key)
-
-        import queue as _queue_mod
-        deadline = time.monotonic() + 60.0
-        while time.monotonic() < deadline and not self._abort.is_set():
+            # Fast-path: use floating UI approval popup (synchronous wait)
             try:
-                cmd = self._ui.command_queue.get(timeout=1.0)
-            except _queue_mod.Empty:
-                continue
-            answer = " ".join(str(cmd or "").lower().split()).strip(" .!?;")
-            if answer in {
-                "yes", "yeah", "yep", "y", "sure", "proceed", "confirm",
-                "ok", "okay", "send it", "do it", "go ahead",
-            }:
-                return True
-            if answer in {
-                "no", "nope", "n", "cancel", "stop", "abort",
-                "don't", "do not", "never mind", "nevermind",
-            }:
-                return False
-            # Unrelated command: put it back for normal processing and treat as NO
-            try:
-                self._ui.command_queue.put_nowait(cmd)
+                if hasattr(self, "_floating_ui") and self._floating_ui is not None:
+                    granted = self._floating_ui.request_approval(action_key, {}, question)
+                    return bool(granted)
             except Exception:
                 pass
-            return False
 
-        return False  # Timeout → safe default: do NOT proceed
+            # Fallback: speak the question and wait for the next command to be YES/NO
+            say(question)
+            self._ui.emit("chat", question)
+            logger.info("[Agent] Awaiting destructive-action confirmation for: %s", action_key)
+
+            import queue as _queue_mod
+            deadline = time.monotonic() + 60.0
+            while time.monotonic() < deadline and not self._abort.is_set():
+                try:
+                    cmd = self._ui.command_queue.get(timeout=1.0)
+                except _queue_mod.Empty:
+                    continue
+                answer = " ".join(str(cmd or "").lower().split()).strip(" .!?;")
+                if answer in self._CONFIRM_YES:
+                    return True
+                if answer in self._CONFIRM_NO:
+                    return False
+                # Unrelated command: put it back for normal processing and treat as NO
+                try:
+                    self._ui.command_queue.put_nowait(cmd)
+                except Exception:
+                    pass
+                return False
+
+            return False  # Timeout → safe default: do NOT proceed
+        finally:
+            self._awaiting_confirmation = False
 
     def _apply_contextual_clarification(self, command: str) -> str | None:
         """Ask for missing task context, or merge the user's answer."""
