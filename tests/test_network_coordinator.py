@@ -167,3 +167,9 @@ def test_node_rejects_missing_or_wildcard_address(monkeypatch):
         node.start()
     with pytest.raises(ValueError, match="wildcard"):
         node.start("0.0.0.0", 8765)
+
+
+def test_agent_module_imports_os_for_multidevice_flag(monkeypatch):
+    import ice.agent as agent_mod
+    monkeypatch.delenv("ICE_MULTIDEVICE_ENABLED", raising=False)
+    assert agent_mod.os.environ.get("ICE_MULTIDEVICE_ENABLED", "") == ""
