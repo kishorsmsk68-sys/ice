@@ -379,8 +379,10 @@ class Agent:
         *,
         screen_summary: str = "",
         needs_second_opinion: bool = False,
+        announce: bool = True,
     ) -> bool:
         """Route a non-kernel action path through the shared authorize_action gate."""
+        self._last_gate_message = ""
         try:
             from ice.kernel.models import ActionOrigin, KernelAction
             from ice.kernel.safety import authorize_action
@@ -402,16 +404,20 @@ class Agent:
             )
             if not allowed:
                 msg = f"Action cancelled or blocked: {verdict.reason}"
+                self._last_gate_message = msg
                 logger.warning(f"[Agent] Shared gate denied '{action_type}': {verdict.reason}")
-                self._ui.emit("chat", msg)
-                say(msg)
+                if announce:
+                    self._ui.emit("chat", msg)
+                    say(msg)
                 return False
             return True
         except Exception as exc:
             logger.error(f"[Agent] Shared gate error for '{action_type}': {exc}. Failing closed.")
             msg = "I could not verify that action safely, so I stopped it."
-            self._ui.emit("chat", msg)
-            say(msg)
+            self._last_gate_message = msg
+            if announce:
+                self._ui.emit("chat", msg)
+                say(msg)
             return False
 
     @staticmethod
@@ -2161,8 +2167,7 @@ class Agent:
             return f"The active application is {app}, showing {title}."
         return f"The active application is {app}."
 
-    @staticmethod
-    def _browser_fast_path(command: str) -> str | None:
+    def _browser_fast_path(self, command: str) -> str | None:
         value = " ".join(str(command or "").lower().split()).strip(" .!?;")
         browser_signal = any(token in value for token in (
             "browser", "web page", "website", "search result", "search for", "search about",
@@ -2173,16 +2178,30 @@ class Agent:
 
         from ice import browser
 
+        def _gate(action_type: str, params: dict | None = None) -> str | None:
+            if self._gate_action(command, action_type, params, announce=False):
+                return None
+            return getattr(self, "_last_gate_message", "") or "Action cancelled or blocked."
+
         if value in {"open chrome", "launch chrome", "use chrome"}:
+            blocked = _gate("open_app", {"app": "chrome"})
+            if blocked:
+                return blocked
             return "Chrome is open." if browser.open_managed_browser("chrome") else "I couldn't open installed Chrome."
         if value in {"open edge", "launch edge", "use edge", "open microsoft edge", "launch microsoft edge"}:
+            blocked = _gate("open_app", {"app": "msedge"})
+            if blocked:
+                return blocked
             return "Edge is open." if browser.open_managed_browser("msedge") else "I couldn't open installed Edge."
 
         if ("open browser" in value or "open the default browser" in value) and "navigate" in value:
-            if not browser.open_managed_browser():
-                return "I couldn't open the managed browser."
             url_match = re.search(r"https?://\S+", value)
             url = url_match.group(0).rstrip(".,") if url_match else "https://example.com"
+            blocked = _gate("open_url", {"url": url})
+            if blocked:
+                return blocked
+            if not browser.open_managed_browser():
+                return "I couldn't open the managed browser."
             if not browser.goto_url(url):
                 return "The browser opened, but navigation could not be verified."
             quoted = re.search(r"['\"]([^'\"]+)['\"]", command)
@@ -2194,34 +2213,61 @@ class Agent:
             return f"The browser opened {url} and the page load was verified."
 
         if value in {"open the default browser", "open default browser", "open browser", "launch browser"}:
+            blocked = _gate("open_app", {"app": "browser"})
+            if blocked:
+                return blocked
             return "The browser is open." if browser.open_managed_browser() else "I couldn't open the browser."
 
         if "close the browser" in value or value == "close browser":
+            blocked = _gate("close_browser")
+            if blocked:
+                return blocked
             return "The browser is closed." if browser.close_browser() else "I couldn't close the managed browser."
 
         if "open a new browser tab" in value or value in {"open new tab", "new browser tab"}:
+            blocked = _gate("new_tab")
+            if blocked:
+                return blocked
             return "A new browser tab is open." if browser.open_new_tab() else "I couldn't open a new browser tab."
 
         if "close that tab" in value or value in {"close tab", "close the tab"}:
+            blocked = _gate("close_tab")
+            if blocked:
+                return blocked
             return "The browser tab is closed." if browser.close_tab() else "I couldn't close that tab; I will not close the only tab."
 
         if value in {"go back", "go back to the previous page", "go back to previous page", "return to the previous page"}:
+            blocked = _gate("open_url", {"navigation": "back"})
+            if blocked:
+                return blocked
             return "I went back to the previous page." if browser.go_back() else "I couldn't go back in the browser."
 
         if "identify the search results page" in value or "identify search results page" in value:
+            blocked = _gate("describe_screen")
+            if blocked:
+                return blocked
             return "This is the search results page." if browser.is_search_results_page() else "This is not a verified search-results page."
 
         if "read the page title" in value or value == "read page title":
+            blocked = _gate("describe_screen")
+            if blocked:
+                return blocked
             info = browser.page_info()
             if not info:
                 return "I couldn't read the current page title."
             return f"The page title is {info['title'] or 'untitled'}."
 
         if "open one appropriate result" in value or "open an appropriate result" in value:
+            blocked = _gate("open_url", {"navigation": "first_result"})
+            if blocked:
+                return blocked
             return "I opened the first verified result." if browser.open_first_result() else "I couldn't verify a safe search result to open."
 
         quoted = re.search(r"['\"]([^'\"]+)['\"]", command)
         if quoted and "find" in value:
+            blocked = _gate("describe_screen")
+            if blocked:
+                return blocked
             text = quoted.group(1)
             if not browser.find_text(text):
                 return f"I couldn't find '{text}' on the page."
@@ -2232,10 +2278,16 @@ class Agent:
         if "harmless" in value and ("website" in value or "webpage" in value or "page" in value):
             url_match = re.search(r"https?://\S+", value)
             url = url_match.group(0).rstrip(".,") if url_match else "https://example.com"
+            blocked = _gate("open_url", {"url": url})
+            if blocked:
+                return blocked
             return "The harmless webpage is open." if browser.goto_url(url) else "I couldn't navigate to the webpage."
 
         search_match = re.search(r"(?:google\s+)?search\s+(?:for|about)\s+(.+)$", value)
         if search_match:
+            blocked = _gate("search_web")
+            if blocked:
+                return blocked
             query = search_match.group(1).strip(" .")
             query = re.sub(r"^(?:a\s+simple\s+term\s+such\s+as|a\s+term\s+such\s+as|the\s+term)\s+", "", query)
             query = re.sub(r"\bpyhton\b", "python", query)
