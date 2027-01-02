@@ -55,6 +55,49 @@ _DESTRUCTIVE_KEYWORDS = {
     "uninstall", "kill", "terminate", "rmdir", "drop", "wipe",
 }
 
+_COMMAND_EXEC_ACTIONS = {
+    "run_command", "run_shell", "run_powershell", "run_cmd",
+    "run_python", "execute_command", "terminal",
+}
+
+_POWER_CMD_RE = re.compile(
+    r"\b(?:shutdown|restart-computer|stop-computer|poweroff|reboot)\b",
+    re.IGNORECASE,
+)
+
+_TYPED_POWER_CMD_RE = re.compile(
+    r"^\s*(?:sudo\s+)?(?:shutdown|restart-computer|stop-computer|poweroff|reboot)(?:\s|$)"
+    r"|\b(?:restart-computer|stop-computer)\b",
+    re.IGNORECASE,
+)
+
+_DESTRUCTIVE_BUTTON_RE = re.compile(
+    r"\b(?:shut\s*down|restart|power\s*off|close\s+without\s+saving)\b",
+    re.IGNORECASE,
+)
+
+_DESTRUCTIVE_HOTKEY_COMBOS = (
+    frozenset({"alt", "f4"}),
+    frozenset({"ctrl", "w"}),
+    frozenset({"ctrl", "f4"}),
+)
+
+
+def _normalize_hotkey_set(raw_keys: Any) -> set[str]:
+    if isinstance(raw_keys, str):
+        parts = re.split(r"[+\s]+", raw_keys.strip())
+    elif isinstance(raw_keys, (list, tuple, set)):
+        parts = [str(k) for k in raw_keys]
+    else:
+        return set()
+    aliases = {"control": "ctrl", "lctrl": "ctrl", "rctrl": "ctrl", "menu": "alt", "lalt": "alt", "ralt": "alt"}
+    norm: set[str] = set()
+    for p in parts:
+        tok = p.strip().lower()
+        if tok:
+            norm.add(aliases.get(tok, tok))
+    return norm
+
 _SENSITIVE_TARGET_KEYWORDS = {
     "send", "pay", "buy", "purchase", "transfer", "submit", "confirm",
     "order", "install", "publish", "post"
@@ -195,6 +238,28 @@ class SafetyGate:
         if atype in _DESTRUCTIVE_ACTIONS:
             return RiskTier.DESTRUCTIVE
 
+        # 1d. Shell/run commands that shut down or restart the PC
+        if atype in _COMMAND_EXEC_ACTIONS:
+            cmd_text = " ".join(
+                str(params.get(k, "")) for k in ("command", "cmd", "script", "code", "text")
+            )
+            if _POWER_CMD_RE.search(cmd_text):
+                return RiskTier.DESTRUCTIVE
+
+        # 1e. Typed commands that shut down or restart the PC (skip ordinary questions)
+        if atype in ("type", "type_text", "fill_by_label"):
+            typed_text = str(params.get("text", params.get("value", "")))
+            if _TYPED_POWER_CMD_RE.search(typed_text):
+                return RiskTier.DESTRUCTIVE
+
+        # 1f. Clicking destructive dialog buttons (Shut down, Restart, Close without saving)
+        if atype in ("click", "click_by_role", "click_by_text", "double_click"):
+            btn_label = " ".join(
+                str(params.get(k, "")) for k in ("name", "label", "text", "element_name")
+            ).strip()
+            if btn_label and _DESTRUCTIVE_BUTTON_RE.search(btn_label):
+                return RiskTier.DESTRUCTIVE
+
         # 2. Destructive keyword check in action params/thought (skip script code inside run_blender_script)
         if atype != "run_blender_script":
             combined_text = f"{atype} {action.thought} {str(params)}".lower()
@@ -202,10 +267,11 @@ class SafetyGate:
                 if re.search(rf"\b{dword}\b", combined_text):
                     return RiskTier.DESTRUCTIVE
 
-        # 3. Check hotkey risk
+        # 3. Check hotkey risk (matches equivalent shortcut risk: Alt+F4, Ctrl+W, Ctrl+F4, Delete)
         if atype == "hotkey":
-            keys = [str(k).lower() for k in params.get("keys", [])]
-            if "delete" in keys or ("alt" in keys and "f4" in keys):
+            raw_keys = params.get("keys", params.get("hotkey", []))
+            key_set = _normalize_hotkey_set(raw_keys)
+            if "delete" in key_set or any(combo.issubset(key_set) for combo in _DESTRUCTIVE_HOTKEY_COMBOS):
                 return RiskTier.DESTRUCTIVE
 
         # 4. Sensitive action check
