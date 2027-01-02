@@ -186,8 +186,20 @@ def plan_file_command(command: str) -> Optional[Dict[str, Any]]:
     # Safe delete (Freefall guardrail): "delete file D:\ice\note.txt"
     m_del = re.match(r"^(?:delete|remove)\s+(?:file|folder|dir|path)?\s*\"?([a-zA-Z]:[\\/][^\r\n\"]+)\"?$", low, re.IGNORECASE)
     if m_del:
-        path = str(Path(m_del.group(1).strip().strip('"')).resolve())
-        return {"action": "safe_delete", "path": path}
+        target_obj = Path(m_del.group(1).strip().strip('"')).resolve()
+        is_dir = target_obj.is_dir()
+        file_count: Optional[int] = None
+        if is_dir:
+            try:
+                file_count = sum(1 for item in target_obj.rglob("*") if item.is_file())
+            except OSError:
+                file_count = None
+        return {
+            "action": "safe_delete",
+            "path": str(target_obj),
+            "is_dir": is_dir,
+            "file_count": file_count,
+        }
 
     # Search files: "find files named report in D:\ice"
     m_find = re.match(r"^(?:find|search)\s+(?:files?|folders?)\s+(?:named\s+)?\"?([^\s\"]+)\"?\s+in\s+\"?([a-zA-Z]:[\\/][^\r\n\"]+)\"?$", llow)

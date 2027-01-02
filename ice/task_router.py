@@ -259,12 +259,29 @@ def try_skydive_fast_path(agent: Any, command: str) -> bool:
 
         if action == "safe_delete":
             target = str(plan["path"])
+            if plan.get("is_dir"):
+                fc = plan.get("file_count")
+                if fc is None:
+                    count_text = "an unknown number of files"
+                elif fc == 1:
+                    count_text = "1 file"
+                else:
+                    count_text = f"{fc} files"
+                prompt_text = (
+                    f"Permanently delete folder '{target}' containing {count_text}? "
+                    "This is permanent and cannot be undone (does not use the Recycle Bin)."
+                )
+            else:
+                prompt_text = (
+                    f"Permanently delete '{target}'? "
+                    "This is permanent and cannot be undone (does not use the Recycle Bin)."
+                )
             allowed, blocked_msg = _gate_router_action(
                 agent,
                 command,
                 "delete_file",
-                {"path": target},
-                confirm_prompt=f"Permanently delete '{target}'?",
+                {"path": target, "is_dir": bool(plan.get("is_dir"))},
+                confirm_prompt=prompt_text,
             )
             if not allowed:
                 logger.info(f"[SkydiveFS] {blocked_msg}")

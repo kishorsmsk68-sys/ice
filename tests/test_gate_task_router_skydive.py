@@ -60,6 +60,34 @@ def test_delete_file_resolves_path_before_prompt_approve_deny_error(monkeypatch,
     assert not target.exists()
 
 
+def test_delete_folder_says_folder_file_count_and_permanent(monkeypatch, tmp_path: Path):
+    folder = (tmp_path / "old_project").resolve()
+    nested = folder / "nested"
+    nested.mkdir(parents=True)
+    (folder / "a.txt").write_text("1", encoding="utf-8")
+    (folder / "b.txt").write_text("2", encoding="utf-8")
+    (nested / "c.txt").write_text("3", encoding="utf-8")
+    raw_cmd = f'delete folder "{folder}"'
+
+    # Deny -> warns folder, 3 files, permanent, Recycle Bin note; keeps folder
+    agent, asked = _make_agent(monkeypatch, confirm_return=False)
+    assert try_skydive_fast_path(agent, raw_cmd) is True
+    assert len(asked) == 1
+    assert asked[0][0] == "delete_file"
+    msg = asked[0][1].lower()
+    assert "folder" in msg
+    assert "3 files" in msg
+    assert "permanent" in msg
+    assert str(folder) in asked[0][1]
+    assert folder.exists() and (nested / "c.txt").exists()
+
+    # Approve -> removes folder
+    agent, asked = _make_agent(monkeypatch, confirm_return=True)
+    assert try_skydive_fast_path(agent, raw_cmd) is True
+    assert len(asked) == 1
+    assert not folder.exists()
+
+
 def test_rename_file_prompts_exact_resolved_paths_and_acts_on_them(monkeypatch, tmp_path: Path):
     sub = tmp_path / "sub"
     sub.mkdir()
