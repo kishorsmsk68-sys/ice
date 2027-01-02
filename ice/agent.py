@@ -1815,6 +1815,15 @@ class Agent:
 
         Returns True if the user confirms, False if they decline or timeout.
         """
+        import queue as _queue_mod
+        deferred: list = []
+        # Never accept any reply already sitting in the queue before the question is asked
+        while True:
+            try:
+                deferred.append(self._ui.command_queue.get_nowait())
+            except _queue_mod.Empty:
+                break
+
         self._awaiting_confirmation = True
         try:
             # Fast-path: use floating UI approval popup (synchronous wait)
@@ -1825,12 +1834,11 @@ class Agent:
             except Exception:
                 pass
 
-            # Fallback: speak the question and wait for the next command to be YES/NO
+            # Fallback: speak the question and wait for a fresh YES/NO command
             say(question)
             self._ui.emit("chat", question)
             logger.info("[Agent] Awaiting destructive-action confirmation for: %s", action_key)
 
-            import queue as _queue_mod
             deadline = time.monotonic() + 60.0
             while time.monotonic() < deadline and not self._abort.is_set():
                 try:
@@ -1852,6 +1860,18 @@ class Agent:
             return False  # Timeout → safe default: do NOT proceed
         finally:
             self._awaiting_confirmation = False
+            if deferred:
+                newer: list = []
+                while True:
+                    try:
+                        newer.append(self._ui.command_queue.get_nowait())
+                    except _queue_mod.Empty:
+                        break
+                for item in deferred + newer:
+                    try:
+                        self._ui.command_queue.put_nowait(item)
+                    except Exception:
+                        pass
 
     def _apply_contextual_clarification(self, command: str) -> str | None:
         """Ask for missing task context, or merge the user's answer."""
