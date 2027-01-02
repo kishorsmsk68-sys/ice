@@ -45,7 +45,12 @@ from ice.listen import get_listener
 from ice.floating_ui import FloatingUI
 from ice.state_machine import State, StateMachine
 from ice.task_runner import TaskRunner
-from ice.network import CoordinatorDiscoverer, NetworkCoordinator, NetworkNode
+from ice.network import (
+    CoordinatorDiscoverer,
+    NetworkCoordinator,
+    NetworkNode,
+    parse_coordinator_address,
+)
 from ice.ui_server import get_ui
 from ice.event_bus import bus, EventType
 from ice.monitor import ScreenMonitor
@@ -73,7 +78,12 @@ class Agent:
         "Would you like me to send this email now, sir?",
     }
 
-    def __init__(self, node_id: str | None = None, is_coordinator: bool = False) -> None:
+    def __init__(
+        self,
+        node_id: str | None = None,
+        is_coordinator: bool = False,
+        coordinator_address: str | None = None,
+    ) -> None:
         cfg.validate()
 
         self._sm = StateMachine()
@@ -135,27 +145,33 @@ class Agent:
             logger.info("[Agent] Starting as Coordinator (use only over encrypted network e.g. Tailscale).")
             self._coordinator = NetworkCoordinator(port=8765)
             self._coordinator.start()
-            self._start_node("127.0.0.1", 8765)
+            self._start_node(self._coordinator.host, self._coordinator.bound_port or 8765)
         elif multidevice_enabled:
-            def _bg_discover_coordinator():
-                try:
-                    logger.info("[Agent] Looking for Coordinator via mDNS (background)...")
-                    disc = CoordinatorDiscoverer()
-                    addr = disc.wait_for_coordinator(timeout=1.5)
-                    if addr:
-                        self.is_active = False
-                        self._start_node(addr[0], addr[1])
-                    else:
-                        logger.info("[Agent] No coordinator found. Running in standalone mode.")
-                    disc.close()
-                except Exception as e:
-                    logger.debug(f"[Agent] Background coordinator discovery failed: {e}")
+            direct_addr = parse_coordinator_address(coordinator_address)
+            if direct_addr is not None:
+                logger.info(f"[Agent] Connecting directly to Coordinator at {direct_addr[0]}:{direct_addr[1]}.")
+                self.is_active = False
+                self._start_node(direct_addr[0], direct_addr[1])
+            else:
+                def _bg_discover_coordinator():
+                    try:
+                        logger.info("[Agent] Looking for Coordinator via mDNS (background)...")
+                        disc = CoordinatorDiscoverer()
+                        addr = disc.wait_for_coordinator(timeout=1.5)
+                        if addr:
+                            self.is_active = False
+                            self._start_node(addr[0], addr[1])
+                        else:
+                            logger.info("[Agent] No coordinator found. Running in standalone mode.")
+                        disc.close()
+                    except Exception as e:
+                        logger.debug(f"[Agent] Background coordinator discovery failed: {e}")
 
-            threading.Thread(
-                target=_bg_discover_coordinator,
-                daemon=True,
-                name="CoordinatorDiscoverer",
-            ).start()
+                threading.Thread(
+                    target=_bg_discover_coordinator,
+                    daemon=True,
+                    name="CoordinatorDiscoverer",
+                ).start()
         else:
             logger.debug("[Agent] Multi-device networking disabled (standalone mode).")
 

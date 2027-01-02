@@ -11,6 +11,11 @@ The network operates on a Deskflow-like client-server topology:
 
 SECURITY NOTE:
   - Multi-device mode is OFF by default (`ICE_MULTIDEVICE_ENABLED=1` to enable).
+  - Set `ICE_COORDINATOR_HOST` to the bind/advertised IP (default `127.0.0.1`,
+    e.g. this PC's Tailscale IP). Wildcard `0.0.0.0` is rejected.
+  - Nodes may set `ICE_COORDINATOR_ADDRESS` (e.g. `100.64.0.5:8765` or
+    `ws://100.64.0.5:8765`) or pass `coordinator_address` directly to skip mDNS
+    (recommended over Tailscale).
   - Transport is plain unencrypted `ws://` WebSocket (do NOT roll custom crypto).
   - Use multi-device handoff ONLY over an encrypted private network such as
     Tailscale or WireGuard; never expose port 8765 on open Wi-Fi or the internet.
@@ -26,12 +31,57 @@ import os
 import socket
 import threading
 from typing import Any, Callable
+from urllib.parse import urlsplit
 
 import websockets
 from loguru import logger
 from zeroconf import ServiceBrowser, ServiceInfo, Zeroconf
 
 _MDNS_TYPE = "_iceai._tcp.local."
+_DEFAULT_COORDINATOR_HOST = "127.0.0.1"
+_DEFAULT_COORDINATOR_PORT = 8765
+
+
+def resolve_coordinator_host(host: str | None = None) -> str:
+    """Resolve ICE_COORDINATOR_HOST (default 127.0.0.1) and reject wildcard binds."""
+    raw = os.environ.get("ICE_COORDINATOR_HOST", "") if host is None else host
+    resolved = str(raw).strip() or _DEFAULT_COORDINATOR_HOST
+    if resolved in ("0.0.0.0", "::"):
+        raise ValueError(
+            f"Invalid ICE_COORDINATOR_HOST '{resolved}': wildcard binds are rejected. "
+            "Set it to 127.0.0.1 or this PC's Tailscale IP."
+        )
+    return resolved
+
+
+def parse_coordinator_address(
+    address: str | None = None,
+    default_port: int = _DEFAULT_COORDINATOR_PORT,
+) -> tuple[str, int] | None:
+    """Parse a direct coordinator address (host, host:port, or ws://host:port).
+
+    Reads ICE_COORDINATOR_ADDRESS when address is None. Returns None if unset/empty.
+    """
+    raw = os.environ.get("ICE_COORDINATOR_ADDRESS", "") if address is None else address
+    value = str(raw).strip()
+    if not value:
+        return None
+    candidate = value if "://" in value else f"ws://{value}"
+    parsed = urlsplit(candidate)
+    if parsed.scheme != "ws":
+        raise ValueError(
+            f"Unsupported coordinator scheme '{parsed.scheme}': only plain ws:// is supported "
+            "(run over Tailscale or WireGuard)."
+        )
+    host = parsed.hostname or ""
+    if not host or host in ("0.0.0.0", "::"):
+        raise ValueError(
+            f"Invalid coordinator address '{value}': provide 127.0.0.1, a Tailscale IP, or hostname."
+        )
+    port = parsed.port if parsed.port is not None else default_port
+    if not (1 <= port <= 65535):
+        raise ValueError(f"Invalid coordinator port {port} in '{value}'.")
+    return (host, port)
 
 
 # ── mDNS Discovery ────────────────────────────────────────────────────────────
@@ -70,13 +120,19 @@ class CoordinatorDiscoverer:
         self._zeroconf.close()
 
 
-def broadcast_coordinator(port: int) -> Zeroconf:
-    """Announce this device as the Coordinator on the LAN."""
-    ip = socket.gethostbyname(socket.gethostname())
+def broadcast_coordinator(port: int, host: str | None = None) -> Zeroconf:
+    """Announce this device as the Coordinator using ICE_COORDINATOR_HOST."""
+    ip = resolve_coordinator_host(host)
+    try:
+        packed_addr = socket.inet_aton(ip)
+    except OSError:
+        resolved_ip = socket.gethostbyname(ip)
+        packed_addr = socket.inet_aton(resolved_ip)
+        ip = resolved_ip
     info = ServiceInfo(
         _MDNS_TYPE,
         "IceCoordinator._iceai._tcp.local.",
-        addresses=[socket.inet_aton(ip)],
+        addresses=[packed_addr],
         port=port,
         properties={"version": "0.1.0"},
         server="ice.local.",
@@ -94,11 +150,11 @@ class NetworkCoordinator:
 
     def __init__(
         self,
-        port: int = 8765,
+        port: int = _DEFAULT_COORDINATOR_PORT,
         shared_secret: str | None = None,
-        host: str = "127.0.0.1",
+        host: str | None = None,
     ):
-        self.host = host
+        self.host = resolve_coordinator_host(host)
         self.port = port
         self.bound_port: int | None = None
         self.shared_secret = (
@@ -121,7 +177,7 @@ class NetworkCoordinator:
 
     def start(self, *, advertise_mdns: bool = True):
         if advertise_mdns:
-            self._zc = broadcast_coordinator(self.port)
+            self._zc = broadcast_coordinator(self.port, host=self.host)
         self._thread.start()
         self._ready.wait(timeout=3.0)
 
@@ -241,6 +297,7 @@ class NetworkNode:
         on_activate: Callable,
         on_deactivate: Callable,
         shared_secret: str | None = None,
+        coordinator_address: str | None = None,
     ):
         self.device_id = device_id
         self.on_activate = on_activate
@@ -250,6 +307,7 @@ class NetworkNode:
             if shared_secret is not None
             else os.environ.get("ICE_COORDINATOR_SECRET", "")
         )
+        self.coordinator_address = parse_coordinator_address(coordinator_address)
         self.ws = None
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._run_loop, daemon=True)
@@ -260,9 +318,25 @@ class NetworkNode:
         self._ack_event = threading.Event()
         self._last_ack: dict[str, Any] | None = None
 
-    def start(self, ip: str, port: int):
+    def start(self, ip: str | None = None, port: int | None = None):
+        if ip is None:
+            if self.coordinator_address is None:
+                raise ValueError(
+                    "Coordinator address is required (pass ip/port, coordinator_address, "
+                    "or set ICE_COORDINATOR_ADDRESS)."
+                )
+            target_ip, target_port = self.coordinator_address
+        elif port is None:
+            parsed = parse_coordinator_address(ip)
+            if parsed is None:
+                raise ValueError("Coordinator address cannot be empty.")
+            target_ip, target_port = parsed
+        else:
+            target_ip = resolve_coordinator_host(ip)
+            target_port = int(port)
+        self.coordinator_address = (target_ip, target_port)
         self._thread.start()
-        asyncio.run_coroutine_threadsafe(self._connect(ip, port), self._loop)
+        asyncio.run_coroutine_threadsafe(self._connect(target_ip, target_port), self._loop)
 
     def wait_until_ready(self, timeout: float = 3.0) -> bool:
         deadline = threading.Event()
