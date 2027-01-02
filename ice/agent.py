@@ -380,6 +380,8 @@ class Agent:
         screen_summary: str = "",
         needs_second_opinion: bool = False,
         announce: bool = True,
+        confirm_prompt: str | None = None,
+        force_confirm: bool = False,
     ) -> bool:
         """Route a non-kernel action path through the shared authorize_action gate."""
         self._last_gate_message = ""
@@ -387,21 +389,53 @@ class Agent:
             from ice.kernel.models import ActionOrigin, KernelAction
             from ice.kernel.safety import authorize_action
 
+            action_params = dict(params or {})
             action = KernelAction(
                 action_type=action_type,
-                params=dict(params or {}),
+                params=action_params,
                 thought=command,
                 origin=ActionOrigin.USER,
             )
+            default_label = str(
+                action_params.get("name")
+                or action_params.get("label")
+                or action_params.get("text")
+                or ""
+            ).strip()
+            did_prompt = False
+
+            def _confirm_wrapper(atype: str, _p: dict, reason: str) -> bool:
+                nonlocal did_prompt
+                did_prompt = True
+                if confirm_prompt:
+                    question = confirm_prompt
+                elif default_label and "click" in atype:
+                    question = f"Shall I click '{default_label}'? ({reason})"
+                else:
+                    question = f"Shall I proceed with {atype.replace('_', ' ')}? ({reason})"
+                return bool(self._confirm_action(atype, question))
+
             allowed, verdict = authorize_action(
                 command,
                 action,
                 screen_summary=screen_summary,
                 needs_second_opinion=needs_second_opinion,
-                confirm_cb=lambda atype, _p, reason: self._confirm_action(
-                    atype, f"Shall I proceed with {atype.replace('_', ' ')}? ({reason})"
-                ),
+                confirm_cb=_confirm_wrapper,
             )
+            if allowed and force_confirm and not did_prompt:
+                prompt_text = confirm_prompt or (
+                    f"Shall I click '{default_label}'?"
+                    if default_label and "click" in action_type
+                    else f"Shall I proceed with {action_type.replace('_', ' ')}?"
+                )
+                if not bool(self._confirm_action(action_type, prompt_text)):
+                    msg = f"Action cancelled by user before executing '{action_type}'."
+                    self._last_gate_message = msg
+                    logger.warning(f"[Agent] User denied forced confirmation for '{action_type}'.")
+                    if announce:
+                        self._ui.emit("chat", msg)
+                        say(msg)
+                    return False
             if not allowed:
                 msg = f"Action cancelled or blocked: {verdict.reason}"
                 self._last_gate_message = msg
@@ -2298,9 +2332,9 @@ class Agent:
     def _cancel_fast_path(self, command: str) -> bool:
         return self._handle_intervention_command(command)
 
-    @staticmethod
-    def _ui_semantic_fast_path(command: str) -> str | None:
-        value = " ".join(str(command or "").lower().split()).strip(" .!?;")
+    def _ui_semantic_fast_path(self, command: str) -> str | None:
+        raw_clean = " ".join(str(command or "").split()).strip(" .!?;")
+        value = raw_clean.lower()
         if "invalid instruction" in value or "nonexistent application" in value or "non-existent application" in value:
             return "I cannot verify that instruction or application. Please provide a real target."
 
@@ -2308,6 +2342,24 @@ class Agent:
         position_query = "locate" in value or "where is" in value or "position" in value or "describe" in value
         if not needs_controls and not ("find the window" in value or "where is the window" in value):
             return None
+
+        def _gate(
+            action_type: str,
+            params: dict | None = None,
+            *,
+            confirm_prompt: str | None = None,
+            force_confirm: bool = False,
+        ) -> str | None:
+            if self._gate_action(
+                command,
+                action_type,
+                params,
+                announce=False,
+                confirm_prompt=confirm_prompt,
+                force_confirm=force_confirm,
+            ):
+                return None
+            return getattr(self, "_last_gate_message", "") or "Action cancelled or blocked."
 
         if "find the window" in value or "where is the window" in value or "move/resize" in value or "moved/resized" in value:
             context = get_active_window()
@@ -2326,10 +2378,36 @@ class Agent:
             return None
 
         if "popup" in value or "dialog" in value:
-            names = [str(item.get("name", "")).strip() for item in controls]
-            dismiss = next((name for name in names if name.lower() in {"cancel", "close", "no"}), "")
-            if dismiss and click_control(dismiss):
-                return f"I dismissed the {('dialog' if 'dialog' in value else 'popup')} using {dismiss}."
+            kind = "dialog" if "dialog" in value else "popup"
+            dismiss_matches = [
+                str(item.get("name", "")).strip()
+                for item in controls
+                if str(item.get("name", "")).strip().lower() in {"cancel", "close", "no"}
+            ]
+            if len(dismiss_matches) > 1:
+                options = ", ".join(f"'{name}'" for name in dismiss_matches[:5])
+                return f"I found multiple controls to dismiss the {kind} ({options}). Which exact label should I click?"
+            if len(dismiss_matches) == 1:
+                dismiss = dismiss_matches[0]
+                blocked = _gate(
+                    "click_control",
+                    {"name": dismiss},
+                    confirm_prompt=f"Shall I click '{dismiss}' to dismiss the {kind}?",
+                    force_confirm=True,
+                )
+                if blocked:
+                    return blocked
+                if click_control(dismiss):
+                    return f"I dismissed the {kind} using '{dismiss}'."
+                return f"I couldn't click '{dismiss}' to dismiss the {kind}."
+            blocked = _gate(
+                "hotkey",
+                {"keys": ["esc"]},
+                confirm_prompt=f"Shall I press Escape to dismiss the visible {kind}?",
+                force_confirm=True,
+            )
+            if blocked:
+                return blocked
             try:
                 import pyautogui
                 pyautogui.press("esc")
@@ -2338,7 +2416,10 @@ class Agent:
                 return "I found a popup, but I could not safely dismiss it."
 
         if "button" in value and position_query:
-            buttons = [item for item in controls if str(item.get("type", "")).lower() in {"button", "menuitem", "hyperlink"} and item.get("name")]
+            buttons = [
+                item for item in controls
+                if str(item.get("type", "")).lower() in {"button", "menuitem", "hyperlink"} and item.get("name")
+            ]
             if not buttons:
                 return "I couldn't find a named visible button."
             button = buttons[0]
@@ -2346,21 +2427,69 @@ class Agent:
             return f"The visible {button['type'].lower()} is '{button['name']}' at ({rect.get('left')}, {rect.get('top')})."
 
         if "click" in value and "button" in value:
-            match = re.search(r"(?:button|control)\s+(?:named|called)?\s*['\"]?([^'\"]+?)['\"]?$", value)
+            match = re.search(r"(?:button|control)\s+(?:named|called)?\s*['\"]?([^'\"]+?)['\"]?$", raw_clean, re.IGNORECASE)
+            if not match:
+                match = re.search(r"click\s+(?:the\s+)?['\"]?([^'\"]+?)['\"]?\s+(?:button|control)$", raw_clean, re.IGNORECASE)
             if not match:
                 return "Which button should I click? Please tell me its label."
-            label = match.group(1).strip()
-            return f"I clicked the '{label}' button." if click_control(label) else f"I couldn't find the '{label}' button."
+            requested = match.group(1).strip()
+            clickable = [
+                item for item in controls
+                if str(item.get("type", "")).lower() in {
+                    "button", "menuitem", "hyperlink", "listitem", "tabitem", "radiobutton", "checkbox"
+                } and str(item.get("name", "")).strip()
+            ]
+            exact_matches = [
+                item for item in clickable
+                if str(item.get("name", "")).strip().lower() == requested.lower()
+            ]
+            matches = exact_matches or [
+                item for item in clickable
+                if requested.lower() in str(item.get("name", "")).strip().lower()
+            ]
+            if not matches:
+                return f"I couldn't find a button matching '{requested}'."
+            if len(matches) > 1:
+                options = ", ".join(f"'{str(m.get('name', '')).strip()}'" for m in matches[:5])
+                return f"I found multiple matching controls ({options}). Which exact label should I click?"
+            actual_label = str(matches[0].get("name", "")).strip()
+            differs = actual_label.lower() != requested.lower()
+            prompt_text = (
+                f"You asked for '{requested}', and the matched button is '{actual_label}'. Shall I click '{actual_label}'?"
+                if differs
+                else f"Shall I click '{actual_label}'?"
+            )
+            blocked = _gate(
+                "click_control",
+                {"name": actual_label},
+                confirm_prompt=prompt_text,
+                force_confirm=differs,
+            )
+            if blocked:
+                return blocked
+            return f"I clicked the '{actual_label}' button." if click_control(actual_label) else f"I couldn't find the '{actual_label}' button."
 
         if "text field" in value or "textfield" in value:
             quoted = re.search(r"['\"]([^'\"]+)['\"]", command)
             if quoted is None:
                 return "What text should I enter into the text field?"
-            edits = [item for item in controls if str(item.get("type", "")).lower() in {"edit", "document", "text"} and item.get("name")]
+            edits = [
+                item for item in controls
+                if str(item.get("type", "")).lower() in {"edit", "document", "text"} and str(item.get("name", "")).strip()
+            ]
             if not edits:
                 return "I couldn't find a visible text field."
-            label = str(edits[0]["name"])
-            return f"I entered the requested text." if type_into(label, quoted.group(1)) else "I couldn't enter the text into the field."
+            if len(edits) > 1:
+                options = ", ".join(f"'{str(e.get('name', '')).strip()}'" for e in edits[:5])
+                return f"I found multiple text fields ({options}). Which one should I type into?"
+            label = str(edits[0]["name"]).strip()
+            blocked = _gate(
+                "fill_by_label",
+                {"name": label, "label": label, "value": quoted.group(1)},
+            )
+            if blocked:
+                return blocked
+            return "I entered the requested text." if type_into(label, quoted.group(1)) else "I couldn't enter the text into the field."
 
         return None
 

@@ -73,8 +73,14 @@ _TYPED_POWER_CMD_RE = re.compile(
     re.IGNORECASE,
 )
 
+_CLICK_ACTIONS = frozenset({
+    "click", "double_click", "right_click", "triple_click",
+    "click_by_role", "click_by_text", "click_by_selector", "click_control",
+})
+
 _DESTRUCTIVE_BUTTON_RE = re.compile(
-    r"\b(?:shut\s*down|restart|power\s*off|close\s+without\s+saving)\b",
+    r"\b(?:shut\s*down|restart|power\s*off|close\s+without\s+saving|"
+    r"send|pay|buy|purchase|order|transfer|discard)\b",
     re.IGNORECASE,
 )
 
@@ -254,11 +260,14 @@ class SafetyGate:
             if _TYPED_POWER_CMD_RE.search(typed_text):
                 return RiskTier.DESTRUCTIVE
 
-        # 1f. Clicking destructive dialog buttons (Shut down, Restart, Close without saving)
-        if atype in ("click", "click_by_role", "click_by_text", "double_click"):
+        # 1f. Clicking destructive/financial/send/discard buttons — match button label ONLY
+        # across every click action type so ordinary searches with these words never prompt.
+        if atype in _CLICK_ACTIONS:
             btn_label = " ".join(
                 str(params.get(k, "")) for k in ("name", "label", "text", "element_name")
             ).strip()
+            if not btn_label and atype == "click_by_selector":
+                btn_label = str(params.get("selector", "")).strip()
             if btn_label and _DESTRUCTIVE_BUTTON_RE.search(btn_label):
                 return RiskTier.DESTRUCTIVE
 
@@ -280,10 +289,15 @@ class SafetyGate:
         if atype in _SENSITIVE_ACTIONS or atype.startswith("whatsapp_") or atype.startswith("mcp:"):
             return RiskTier.SENSITIVE
 
-        # 5. Check if clicking on sensitive UIA button labels
-        label = str(params.get("name", params.get("label", ""))).lower()
-        if atype in ("click", "click_by_role") and any(k in label for k in _SENSITIVE_TARGET_KEYWORDS):
-            return RiskTier.SENSITIVE
+        # 5. Check if clicking on sensitive UIA button labels (label only, all click types)
+        if atype in _CLICK_ACTIONS:
+            label = " ".join(
+                str(params.get(k, "")) for k in ("name", "label", "text", "element_name")
+            ).strip().lower()
+            if not label and atype == "click_by_selector":
+                label = str(params.get("selector", "")).strip().lower()
+            if label and any(re.search(rf"\b{re.escape(k)}\b", label) for k in _SENSITIVE_TARGET_KEYWORDS):
+                return RiskTier.SENSITIVE
 
         # 6. Safe vs Reversible
         if atype in _SAFE_ACTIONS:
