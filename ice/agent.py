@@ -352,6 +352,49 @@ class Agent:
             self._task_active = False
         return True
 
+    def _gate_action(
+        self,
+        command: str,
+        action_type: str,
+        params: dict | None = None,
+        *,
+        screen_summary: str = "",
+        needs_second_opinion: bool = False,
+    ) -> bool:
+        """Route a non-kernel action path through the shared authorize_action gate."""
+        try:
+            from ice.kernel.models import ActionOrigin, KernelAction
+            from ice.kernel.safety import authorize_action
+
+            action = KernelAction(
+                action_type=action_type,
+                params=dict(params or {}),
+                thought=command,
+                origin=ActionOrigin.USER,
+            )
+            allowed, verdict = authorize_action(
+                command,
+                action,
+                screen_summary=screen_summary,
+                needs_second_opinion=needs_second_opinion,
+                confirm_cb=lambda atype, _p, reason: self._confirm_action(
+                    atype, f"Shall I proceed with {atype.replace('_', ' ')}? ({reason})"
+                ),
+            )
+            if not allowed:
+                msg = f"Action cancelled or blocked: {verdict.reason}"
+                logger.warning(f"[Agent] Shared gate denied '{action_type}': {verdict.reason}")
+                self._ui.emit("chat", msg)
+                say(msg)
+                return False
+            return True
+        except Exception as exc:
+            logger.error(f"[Agent] Shared gate error for '{action_type}': {exc}. Failing closed.")
+            msg = "I could not verify that action safely, so I stopped it."
+            self._ui.emit("chat", msg)
+            say(msg)
+            return False
+
     @staticmethod
     def _strip_wake_word(command: str) -> str:
         """Strip a leading wake word alias (longest first, whole words only)."""
@@ -535,13 +578,15 @@ class Agent:
                     continue
                     
                 # ── Deterministic router (fast-path, no network) ──────────────────
-                # Try local shortcut matching FIRST. If a shortcut matches, execute
-                # it directly, confirm to user, and skip double queueing.
-                if try_shortcut(command):
-                    logger.info(f"[Voice] Shortcut fast-path handled: '{command}'")
-                    app_name = command.replace("open ", "").replace("launch ", "").strip()
-                    say(f"Opening {app_name}, sir.")
-                    self._floating_ui.restore_after_task(f"Opened {app_name}")
+                # Gate before executing any voice-loop shortcut directly.
+                if self._gate_action(command, "shortcut", {"command": command}):
+                    if try_shortcut(command):
+                        logger.info(f"[Voice] Shortcut fast-path handled: '{command}'")
+                        app_name = command.replace("open ", "").replace("launch ", "").strip()
+                        say(f"Opening {app_name}, sir.")
+                        self._floating_ui.restore_after_task(f"Opened {app_name}")
+                        continue
+                else:
                     continue
 
                 # ── LLM Clarification (only for complex commands) ──────────────────
