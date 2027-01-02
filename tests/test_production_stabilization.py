@@ -13,6 +13,7 @@ Comprehensive verification of Production Stabilization Hazards (Requirement R4):
 import json
 import queue
 import subprocess
+import sys
 import threading
 import time
 from unittest.mock import MagicMock, patch
@@ -42,7 +43,7 @@ def test_mcp_stdio_stderr_drain_prevents_deadlock():
     """Verify that child process writing large output to stderr does not deadlock."""
     # Launch Python subprocess that writes 128KB to stderr then replies to JSON-RPC on stdout
     cmd = [
-        "python",
+        sys.executable,
         "-c",
         (
             "import sys, json; "
@@ -56,10 +57,15 @@ def test_mcp_stdio_stderr_drain_prevents_deadlock():
 
     conn = StdioMCPConnection(cmd, default_timeout=5.0)
     try:
-        # Check that stderr ring buffer captured stderr
+        # Wait briefly for the background stderr reader thread to finish appending
+        # the full 128KB line after the stdout initialize response unblocks.
+        deadline = time.monotonic() + 2.0
         tail = conn.get_stderr_tail()
+        while not tail and time.monotonic() < deadline:
+            time.sleep(0.01)
+            tail = conn.get_stderr_tail()
         assert len(tail) > 0
-        assert "E" in tail[-1]
+        assert tail[-1] == "E" * 131072
     finally:
         conn.close()
 
