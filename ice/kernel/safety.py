@@ -80,7 +80,8 @@ _CLICK_ACTIONS = frozenset({
 
 _DESTRUCTIVE_BUTTON_RE = re.compile(
     r"\b(?:shut\s*down|restart|power\s*off|close\s+without\s+saving|"
-    r"send|pay|buy|purchase|order|transfer|discard)\b",
+    r"send|pay|buy|purchase|order|transfer|discard|"
+    r"checkout|proceed\s+to\s+payment|post|publish|submit|reply\s+all)\b",
     re.IGNORECASE,
 )
 

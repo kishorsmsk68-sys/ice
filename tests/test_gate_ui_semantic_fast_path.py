@@ -50,7 +50,23 @@ def _patch_uia(monkeypatch, controls: list[dict]):
         "click_control",
     ],
 )
-@pytest.mark.parametrize("label", ["Send", "Pay", "Buy", "Order", "Transfer", "Discard"])
+@pytest.mark.parametrize(
+    "label",
+    [
+        "Send",
+        "Pay",
+        "Buy",
+        "Order",
+        "Transfer",
+        "Discard",
+        "Checkout",
+        "Proceed to Payment",
+        "Post",
+        "Publish",
+        "Submit",
+        "Reply All",
+    ],
+)
 def test_every_click_type_requires_confirmation_for_risky_button_labels(action_type, label):
     gate = SafetyGate()
     key = "selector" if action_type == "click_by_selector" else "name"
@@ -75,6 +91,12 @@ def test_every_click_type_requires_confirmation_for_risky_button_labels(action_t
         "order pizza",
         "transfer photos to pc",
         "discard git changes",
+        "checkout process ux",
+        "proceed to payment flow",
+        "how to post a blog",
+        "publish npm package",
+        "submit tax form guide",
+        "reply all etiquette",
     ],
 )
 def test_ordinary_searches_with_button_words_do_not_prompt(query):
