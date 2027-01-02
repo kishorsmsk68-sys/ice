@@ -130,12 +130,13 @@ class Agent:
         
         self.gui_lock = threading.Lock()
         
-        if self.is_coordinator:
-            logger.info("[Agent] Starting as Coordinator.")
+        multidevice_enabled = os.environ.get("ICE_MULTIDEVICE_ENABLED", "").strip().lower() in ("1", "true", "yes")
+        if self.is_coordinator and multidevice_enabled:
+            logger.info("[Agent] Starting as Coordinator (use only over encrypted network e.g. Tailscale).")
             self._coordinator = NetworkCoordinator(port=8765)
             self._coordinator.start()
             self._start_node("127.0.0.1", 8765)
-        else:
+        elif multidevice_enabled:
             def _bg_discover_coordinator():
                 try:
                     logger.info("[Agent] Looking for Coordinator via mDNS (background)...")
@@ -155,6 +156,8 @@ class Agent:
                 daemon=True,
                 name="CoordinatorDiscoverer",
             ).start()
+        else:
+            logger.debug("[Agent] Multi-device networking disabled (standalone mode).")
 
         # Monitor (SSIM based)
         self._monitor = ScreenMonitor(fps=cfg.agent.monitor_fps)
@@ -723,9 +726,15 @@ class Agent:
                             {"target_id": target, "task_count": len(task_stack)},
                         ):
                             continue
-                        say(f"Transferring control to {target}.")
-                        self._node.request_handoff(target, task_stack)
-                        self._runner.clear()
+                        if self._node.request_handoff(target, task_stack):
+                            say(f"Transferred control to {target}.")
+                            self._runner.clear()
+                        else:
+                            err = getattr(self._node, "last_error", "unknown")
+                            msg = f"Handoff to {target} failed ({err}); keeping queued tasks."
+                            logger.warning(f"[Agent] {msg}")
+                            self._ui.emit("chat", msg)
+                            say(msg)
                         continue
 
                 # ── Butler Fast-Path: Time, Weather (no AI needed) ──

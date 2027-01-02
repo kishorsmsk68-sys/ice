@@ -11,7 +11,13 @@ from ice.kernel.safety import SafetyGate
 from ice.ui_server import InterventionCommandQueue
 
 
-def _run_handoff(*, shared_secret: str, confirm_return: bool = False, gate_exc: Exception | None = None):
+def _run_handoff(
+    *,
+    shared_secret: str,
+    confirm_return: bool = False,
+    handoff_return: bool = True,
+    gate_exc: Exception | None = None,
+):
     agent = Agent.__new__(Agent)
     agent._abort = threading.Event()
     agent._stop_requested = threading.Event()
@@ -37,6 +43,8 @@ def _run_handoff(*, shared_secret: str, confirm_return: bool = False, gate_exc: 
     agent._runner = SimpleNamespace(_queue=q, clear=lambda: q.clear(), empty=lambda: len(q) == 0)
     agent._node = MagicMock()
     agent._node.shared_secret = shared_secret
+    agent._node.request_handoff.return_value = handoff_return
+    agent._node.last_error = "target_not_found"
     agent._apply_contextual_clarification = lambda cmd: cmd
     agent._shutdown = lambda: None
 
@@ -50,7 +58,7 @@ def _run_handoff(*, shared_secret: str, confirm_return: bool = False, gate_exc: 
     agent._confirm_action = fake_confirm
 
     def fake_say(msg: str) -> None:
-        if "Cannot transfer" in msg or "stopped it" in msg or "Transferring" in msg:
+        if "Cannot transfer" in msg or "stopped it" in msg or "Transferred" in msg or "Handoff to" in msg:
             agent._abort.set()
 
     agent._ui.command_queue.put_nowait("switch to laptop")
@@ -91,6 +99,17 @@ def test_network_handoff_missing_secret_denies_without_prompt():
     assert asked == []
     assert mock_post.called is False
     agent._node.request_handoff.assert_not_called()
+    assert q == ["open notes"]
+
+
+def test_network_handoff_failure_preserves_queue():
+    agent, asked, q, mock_post = _run_handoff(
+        shared_secret="s3cr3t", confirm_return=True, handoff_return=False
+    )
+    assert len(asked) == 1
+    assert mock_post.called is False
+    agent._node.request_handoff.assert_called_once_with("laptop", ["open notes"])
+    # Must NOT clear queue when coordinator did not confirm delivery
     assert q == ["open notes"]
 
 
