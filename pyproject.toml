@@ -53,6 +53,7 @@ dependencies = [
     "google-auth-oauthlib>=1.2.0",
 
     # Utilities
+    "send2trash>=1.8.0",             # safe Recycle Bin deletes
     "python-dotenv>=1.0.0",          # env var loading
     "loguru>=0.7.2",                 # structured logging
     "rich>=13.7.0",                  # terminal UI

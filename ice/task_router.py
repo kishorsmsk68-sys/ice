@@ -268,14 +268,10 @@ def try_skydive_fast_path(agent: Any, command: str) -> bool:
                 else:
                     count_text = f"{fc} files"
                 prompt_text = (
-                    f"Permanently delete folder '{target}' containing {count_text}? "
-                    "This is permanent and cannot be undone (does not use the Recycle Bin)."
+                    f"Move folder '{target}' containing {count_text} to the Recycle Bin?"
                 )
             else:
-                prompt_text = (
-                    f"Permanently delete '{target}'? "
-                    "This is permanent and cannot be undone (does not use the Recycle Bin)."
-                )
+                prompt_text = f"Move '{target}' to the Recycle Bin?"
             allowed, blocked_msg = _gate_router_action(
                 agent,
                 command,

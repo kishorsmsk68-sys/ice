@@ -266,10 +266,33 @@ def execute_file_plan(
 
     if action == "safe_delete":
         path = str(plan["path"])
-        ok, msg = ice_core.fs_safe_delete(path, confirm_delete)
-        if ok and _last_file_path and Path(path).resolve() == Path(_last_file_path).resolve():
+        # Always run Rust protected-path check without ever calling permanent delete.
+        rust_ok, rust_msg = ice_core.fs_safe_delete(path, False)
+        if not rust_ok and str(rust_msg).startswith("BLOCKED:"):
+            return {"action": "safe_delete", "path": path, "ok": False, "message": rust_msg}
+        if not Path(path).exists():
+            return {"action": "safe_delete", "path": path, "ok": False, "message": f"Path not found: '{path}'"}
+        if not confirm_delete:
+            return {
+                "action": "safe_delete",
+                "path": path,
+                "ok": False,
+                "message": f"CONFIRM_REQUIRED: move '{path}' to the Recycle Bin",
+            }
+        try:
+            import send2trash
+            send2trash.send2trash(path)
+        except Exception as exc:
+            logger.error(f"[SkydiveFS] Recycle Bin delete failed for '{path}': {exc}")
+            return {
+                "action": "safe_delete",
+                "path": path,
+                "ok": False,
+                "message": f"Could not move '{path}' to the Recycle Bin ({exc}). Nothing was permanently deleted.",
+            }
+        if _last_file_path and Path(path).resolve() == Path(_last_file_path).resolve():
             set_last_file_path(None)
-        return {"action": "safe_delete", "path": path, "ok": ok, "message": msg}
+        return {"action": "safe_delete", "path": path, "ok": True, "message": f"Moved '{path}' to the Recycle Bin."}
 
     if action == "find_files":
         q = str(plan["query"])

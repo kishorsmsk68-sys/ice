@@ -100,10 +100,13 @@ def test_rust_native_file_explorer_crud_and_safety_guardrails(tmp_path):
     assert "CONFIRM_REQUIRED" in blocked["message"]
     assert f.exists()
 
-    # Safe delete WITH confirmation succeeds
-    deleted = handle_file_command(f"delete file {f}", confirm_delete=True)
+    # Safe delete WITH confirmation uses send2trash (mocked here)
+    trashed = []
+    with patch("send2trash.send2trash", side_effect=lambda p: trashed.append(str(p))):
+        deleted = handle_file_command(f"delete file {f}", confirm_delete=True)
     assert deleted["ok"] is True
-    assert not f.exists()
+    assert trashed == [str(f.resolve())]
+    assert "Recycle Bin" in deleted["message"]
 
     # Protected Windows, multi-user sensitive dirs, .git, and traversal paths MUST ALWAYS block
     for protected in (
@@ -151,10 +154,12 @@ def test_task_router_delete_confirmation_hook(tmp_path):
         assert denied_agent.prompts[0][0] == "delete_file"
         assert any("cancelled" in str(p).lower() for k, p in denied_agent._ui.events if k == "chat")
 
+        trashed = []
         approved_agent = _FakeAgent(approve=True)
-        assert try_skydive_fast_path(approved_agent, f"delete file {target}") is True
-        assert not target.exists()
-        assert any("Deleted " in str(p) for k, p in approved_agent._ui.events if k == "chat")
+        with patch("send2trash.send2trash", side_effect=lambda p: trashed.append(str(p))):
+            assert try_skydive_fast_path(approved_agent, f"delete file {target}") is True
+        assert trashed == [str(target.resolve())]
+        assert any("Recycle Bin" in str(p) for k, p in approved_agent._ui.events if k == "chat")
 
 
 def test_edge_gemma_keep_alive_and_routing_guard(monkeypatch):

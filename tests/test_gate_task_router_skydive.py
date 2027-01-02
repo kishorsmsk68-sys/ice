@@ -29,6 +29,10 @@ def _make_agent(monkeypatch, *, confirm_return: bool):
 
 
 def test_delete_file_resolves_path_before_prompt_approve_deny_error(monkeypatch, tmp_path: Path):
+    import send2trash
+    trashed: list[str] = []
+    monkeypatch.setattr(send2trash, "send2trash", lambda p: trashed.append(str(p)))
+
     sub = tmp_path / "sub"
     sub.mkdir()
     target = (tmp_path / "victim.txt").resolve()
@@ -40,7 +44,9 @@ def test_delete_file_resolves_path_before_prompt_approve_deny_error(monkeypatch,
     assert try_skydive_fast_path(agent, raw_cmd) is True
     assert len(asked) == 1
     assert asked[0][0] == "delete_file"
+    assert "recycle bin" in asked[0][1].lower()
     assert str(target) in asked[0][1]
+    assert trashed == []
     assert target.exists() and target.read_text(encoding="utf-8") == "KEEP ME"
 
     # Gate error
@@ -48,19 +54,43 @@ def test_delete_file_resolves_path_before_prompt_approve_deny_error(monkeypatch,
     monkeypatch.setattr(safety_mod, "authorize_action", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("boom")))
     assert try_skydive_fast_path(agent, raw_cmd) is True
     assert asked == []
+    assert trashed == []
     assert target.exists()
 
-    # Approve (fresh monkeypatch with real authorize_action)
+    # Approve -> calls fake send2trash with exact resolved path
     monkeypatch.undo()
+    monkeypatch.setattr(send2trash, "send2trash", lambda p: trashed.append(str(p)))
     agent, asked = _make_agent(monkeypatch, confirm_return=True)
     assert try_skydive_fast_path(agent, raw_cmd) is True
     assert len(asked) == 1
     assert asked[0][0] == "delete_file"
     assert str(target) in asked[0][1]
-    assert not target.exists()
+    assert trashed == [str(target)]
 
 
-def test_delete_folder_says_folder_file_count_and_permanent(monkeypatch, tmp_path: Path):
+def test_delete_recycle_failure_never_falls_back_to_permanent_delete(monkeypatch, tmp_path: Path):
+    import send2trash
+
+    def fail_trash(p):
+        raise OSError("recycle bin unavailable")
+
+    monkeypatch.setattr(send2trash, "send2trash", fail_trash)
+    target = (tmp_path / "precious.txt").resolve()
+    target.write_text("DO NOT PERMANENTLY DELETE", encoding="utf-8")
+
+    agent, asked = _make_agent(monkeypatch, confirm_return=True)
+    assert try_skydive_fast_path(agent, f'delete file "{target}"') is True
+    assert len(asked) == 1
+    assert target.exists() and target.read_text(encoding="utf-8") == "DO NOT PERMANENTLY DELETE"
+    chat_msgs = [str(call.args[1]) for call in agent._ui.emit.call_args_list if call.args and call.args[0] == "chat"]
+    assert any("nothing was permanently deleted" in m.lower() for m in chat_msgs)
+
+
+def test_delete_folder_says_folder_file_count_and_recycle_bin(monkeypatch, tmp_path: Path):
+    import send2trash
+    trashed: list[str] = []
+    monkeypatch.setattr(send2trash, "send2trash", lambda p: trashed.append(str(p)))
+
     folder = (tmp_path / "old_project").resolve()
     nested = folder / "nested"
     nested.mkdir(parents=True)
@@ -69,7 +99,7 @@ def test_delete_folder_says_folder_file_count_and_permanent(monkeypatch, tmp_pat
     (nested / "c.txt").write_text("3", encoding="utf-8")
     raw_cmd = f'delete folder "{folder}"'
 
-    # Deny -> warns folder, 3 files, permanent, Recycle Bin note; keeps folder
+    # Deny -> warns folder, 3 files, Recycle Bin; keeps folder
     agent, asked = _make_agent(monkeypatch, confirm_return=False)
     assert try_skydive_fast_path(agent, raw_cmd) is True
     assert len(asked) == 1
@@ -77,15 +107,16 @@ def test_delete_folder_says_folder_file_count_and_permanent(monkeypatch, tmp_pat
     msg = asked[0][1].lower()
     assert "folder" in msg
     assert "3 files" in msg
-    assert "permanent" in msg
+    assert "recycle bin" in msg
     assert str(folder) in asked[0][1]
+    assert trashed == []
     assert folder.exists() and (nested / "c.txt").exists()
 
-    # Approve -> removes folder
+    # Approve -> calls fake send2trash with exact resolved folder path
     agent, asked = _make_agent(monkeypatch, confirm_return=True)
     assert try_skydive_fast_path(agent, raw_cmd) is True
     assert len(asked) == 1
-    assert not folder.exists()
+    assert trashed == [str(folder)]
 
 
 def test_rename_file_prompts_exact_resolved_paths_and_acts_on_them(monkeypatch, tmp_path: Path):
